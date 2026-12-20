@@ -36,8 +36,10 @@ func initialize(db *sql.DB) error {
  switch version {
  case 0:
   if _, err = tx.Exec(schema); err != nil { return err }
-  if _, err = tx.Exec("PRAGMA user_version=1"); err != nil { return err }
+  fallthrough
  case 1:
+  if _, err = tx.Exec(photosSchema); err != nil { return err }
+ case 2:
  default:
   return fmt.Errorf("unsupported database version %d", version)
  }
@@ -48,7 +50,7 @@ var ErrInvalidBatch = errors.New("expected nonblank names and an optional count 
 
 // BatchAdd accepts an exact count only for one nonblank name. Never infer
 // counts for an entire pasted list from a single input field.
-func BatchAdd(ctx context.Context, db *sql.DB, location int64, names []string, quantity *int64) (int, error) {
+func BatchAdd(ctx context.Context, db *sql.DB, location int64, names []string, quantity *int64, photo *Photo) (int, error) {
  mode := "presence"
  if quantity != nil {
   if *quantity < 1 || *quantity > 1<<53-1 { return 0,ErrInvalidBatch }
@@ -61,12 +63,15 @@ func BatchAdd(ctx context.Context, db *sql.DB, location int64, names []string, q
  for _, name := range names {
   name = strings.TrimSpace(name)
   if name == "" { continue }
-  if count > 0 && quantity != nil { return 0,ErrInvalidBatch }
+  if count > 0 && (quantity != nil || photo != nil) { return 0,ErrInvalidBatch }
   result, err := tx.ExecContext(ctx,"INSERT INTO items(name) VALUES(?)",name)
   if err != nil { return 0,err }
   id, err := result.LastInsertId()
   if err != nil { return 0,err }
   if _,err = tx.ExecContext(ctx,"INSERT INTO stock(item_id,location_id,mode,quantity) VALUES(?,?,?,?)",id,location,mode,quantity); err != nil { return 0,err }
+  if photo != nil {
+   if _,err = insertPhoto(ctx,tx,id,photo); err != nil { return 0,err }
+  }
   count++
  }
  if count == 0 { return 0,ErrInvalidBatch }

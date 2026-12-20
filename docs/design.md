@@ -11,7 +11,7 @@ No financial accounting, approvals, mandatory inventory counting or cloud depend
 - items: immutable integer id, required nonblank name, optional model/category/tags/specs/notes/unit.
 - locations: immutable id, unique human-readable code, optional name, parent_id FK, notes. Prevent parent cycles; reject deletion of nonempty locations.
 - stock: item_id + location_id composite PK, quantity nullable, mode exact/estimated/presence, notes. Exact/estimated require positive integer quantity; presence requires NULL. No zero stock rows. Item identity is not inferred from name alone; duplicate names are allowed.
-- Attachments: optional metadata linked to item or location, files stored beneath data directory with generated names.
+- Item covers are stored in SQLite. General file and location attachments remain future work.
 Use foreign keys and CHECK constraints. Moves run in a single transaction; incompatible quantity modes require explicit resolution. Do not silently invent exact counts. Item and location deletion must not silently lose stock.
 Stable QR routes use immutable location IDs, human-readable code is printed beside QR. LAN URL configurable; QR links depend on reachable host.
 
@@ -30,3 +30,10 @@ Test multi-location stock, mixed quantities, atomic move, nested location cycles
 Windows starts the browser only on argument-free launch after binding the local port. The empty workspace leads directly from creating a box into quick entry. POST /api/batch accepts an optional positive safe integer quantity for exactly one nonblank name. Omitting it preserves presence mode. A mixed list with a single count is rejected atomically.
 
 Location labels encode /?location=<id> on a user-specified origin. PNG rendering is local. Never encode credentials. The browser remembers the origin after download. Invalid or deleted IDs show a missing-location message instead of falling back to unrelated stock. The active box takes precedence over the last quick-entry destination. Tests use a fresh disposable database and decode the downloaded image before navigating.
+
+## Phone photos and compatibility
+One optional cover belongs to an item, independent of its stock locations. Native file inputs request the rear camera or an existing picture. Browser canvas re-encoding removes EXIF and bounds the long edge to 1440 pixels. The server validates JPEG dimensions up to 1600 pixels per side before decoding, with a 700 KiB image limit under the 1 MiB JSON cap. The list requests small center crops lazily. Search returns photo_id (0 for none).
+
+POST /api/batch can include a base64 photo with one nonblank name. The photo and stock commit together. PUT /api/items/{id}/photo takes previous and a base64 photo. DELETE takes previous only. A stale photo ID yields 409. GET /api/photos/{id} returns JPEG and ?thumb=1 selects its preview. Only deleting the item cascades to its photo.
+
+Schema v2 adds item_photos in a transaction. Bounded BLOBs keep the existing single-file snapshot and prevent file/database divergence. Restore accepts v1 and v2, then startup migrates v1. Use a pre-upgrade backup for rollback. Each thousand covers can add roughly 0.75 GiB including previews. Leave free space for the snapshot and prefer local downloads for large inventories. The Windows phone launcher requires confirmation, a private network profile and an RFC1918 IPv4 address. It passes an ephemeral password through the child environment. It does not configure the firewall.

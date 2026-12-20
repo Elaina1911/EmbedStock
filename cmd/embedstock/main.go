@@ -101,7 +101,11 @@ func restoreSnapshot(source,dest string) error{
  db,e:=sql.Open("sqlite",source);if e!=nil{return e};defer db.Close()
  var check string;var version int
  if e=db.QueryRow("PRAGMA integrity_check").Scan(&check);e!=nil||check!="ok"{return fmt.Errorf("invalid snapshot")}
- if e=db.QueryRow("PRAGMA user_version").Scan(&version);e!=nil||version!=1{return fmt.Errorf("unsupported snapshot version")}
+ if e=db.QueryRow("PRAGMA user_version").Scan(&version);e!=nil||(version!=1&&version!=2){return fmt.Errorf("unsupported snapshot version")}
+ if version==2 {
+  var invalid int
+  if e=db.QueryRow("SELECT count(*) FROM item_photos WHERE id<=0 OR item_id<=0 OR length(jpeg) NOT BETWEEN 1 AND 716800 OR length(thumbnail) NOT BETWEEN 1 AND 65536").Scan(&invalid);e!=nil||invalid!=0{return fmt.Errorf("invalid photo table")}
+ }
  for _,table:=range []string{"items","locations","stock"}{var n int;if e=db.QueryRow("SELECT count(*) FROM "+table).Scan(&n);e!=nil{return e}}
  rows,e:=db.Query("PRAGMA foreign_key_check");if e!=nil{return e};bad:=rows.Next();e=rows.Err();rows.Close();if bad||e!=nil{return fmt.Errorf("invalid snapshot references")}
  tmp,e:=os.CreateTemp(filepath.Dir(dest),".restore-");if e!=nil{return e};path:=tmp.Name();tmp.Close();os.Remove(path);defer os.Remove(path)

@@ -1,0 +1,55 @@
+import { test, expect } from '@playwright/test'
+
+test('mobile capture, resize, replace and remove cover', async ({page,request}) => {
+  const response = await request.post('/api/locations',{data:{code:'CAM'}})
+  expect(response.ok()).toBeTruthy()
+  const {id} = await response.json()
+  await page.setViewportSize({width:360,height:800})
+  await page.goto('/?location='+id)
+  const dialog = page.getByRole('dialog')
+  const button = (name:string) => page.getByRole('button',{name,exact:true})
+  const jpeg = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 2400
+    canvas.height = 1800
+    canvas.getContext('2d')!.fillRect(0,0,1700,1200)
+    return canvas.toDataURL('image/jpeg').split(',')[1]
+  })
+  const file = {name:'capture.jpg',mimeType:'image/jpeg',buffer:Buffer.from(jpeg,'base64')}
+  await button('添加物品').click()
+  await dialog.locator('textarea').fill('测试相机')
+  const capture = page.waitForEvent('filechooser')
+  await button('拍照').click()
+  const camera = await capture
+  expect(await camera.element().getAttribute('capture')).toBe('environment')
+  await camera.setFiles(file)
+  const preview = dialog.getByAltText('器件照片')
+  await expect(preview).toBeVisible()
+  await expect.poll(() => preview.evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBe(1440)
+  await button('录入库存').click()
+  const thumb = page.locator('tbody img')
+  await expect.poll(() => thumb.evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBe(120)
+  const initial = await thumb.getAttribute('src')
+  await button('编辑').click()
+  await expect(preview).toBeVisible()
+  const album = page.waitForEvent('filechooser')
+  await button('选照片').click()
+  const picker = await album
+  expect(await picker.element().getAttribute('capture')).toBeNull()
+  await picker.setFiles({...file,buffer:Buffer.from('broken')})
+  await expect(dialog.getByRole('alert')).toContainText('无法读取')
+  await dialog.getByLabel('选择器件照片').setInputFiles(file)
+  await button('保存照片').click()
+  await expect(dialog.getByRole('status')).toContainText('照片已保存')
+  await expect(thumb).not.toHaveAttribute('src',initial!)
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy()
+  page.once('dialog',confirm=>confirm.accept())
+  await button('删除照片').click()
+  await expect(dialog.getByRole('status')).toContainText('照片已删除')
+  await expect(thumb).toHaveCount(0)
+  const [item] = await (await request.get('/api/search?location='+id)).json()
+  expect(item.photo_id).toBe(0)
+  await request.delete('/api/stock/'+item.id+'/'+id)
+  await request.delete('/api/items/'+item.id)
+  await request.delete('/api/locations/'+id)
+})

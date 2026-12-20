@@ -79,6 +79,7 @@ tbody tr:hover { background:var(--bg) }
 .item button:hover { color:var(--accent); background:transparent }
 .item small { margin-top:2px; font-weight:400 }
 .item-icon { background:var(--hover); color:var(--accent) }
+.photo-edit { display:grid; gap:10px; margin-bottom:18px }
 .place button { padding:4px 9px; gap:4px; background:var(--hover); color:var(--accent); font-weight:600; font-size:13px; border:0; border-radius:7px; overflow-wrap:anywhere; white-space:normal }
 .place svg { width:14px }
 .present { color:var(--green); font-size:13px; white-space:nowrap }

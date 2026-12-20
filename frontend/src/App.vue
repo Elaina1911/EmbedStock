@@ -6,10 +6,11 @@ import {
   ArrowDown, ArrowUp, FileSpreadsheet, Archive, Trash2, LoaderCircle
 } from 'lucide-vue-next'
 import BoxLabel from './BoxLabel.vue'
+import PhotoPicker from './PhotoPicker.vue'
 
 type Location = {id:number; code:string; name:string; notes:string; parent_id:number|null}
 type Stock = {
-  id:number; name:string; model:string; code:string; location_id:number
+  id:number; name:string; model:string; code:string; location_id:number; photo_id:number
   quantity:number|null; mode:string; category:string; tags:string; specs:string; notes:string; unit:string
 }
 const panels = {add:'快速录入', box:'创建收纳盒', move:'库存转移', edit:'物品详情', boxEdit:'编辑收纳盒', qr:'二维码标签'}
@@ -33,6 +34,8 @@ const names = ref(''), target = ref<number|null>(null), count = ref<number|''>('
 const entries = computed(() => names.value.split('\n').map(n => n.trim()).filter(Boolean))
 const moving = ref<Stock|null>(null), destination = ref<number|null>(null), moveAmount = ref<number|''>('')
 const editing = ref<Stock|null>(null)
+const newPhoto = ref(''), editPhoto = ref(''), processing = ref(false)
+const singleOnly = computed(() => count.value !== '' || !!newPhoto.value)
 const box = ref<Location>({id:0,code:'',name:'',notes:'',parent_id:null})
 const continueAdding = ref(false)
 const sortOptions = {name:'物品名称',category:'分类',code:'存放位置',quantity:'数量'}
@@ -75,7 +78,12 @@ function keydown(e:KeyboardEvent) {
     focusSearch()
   }
 }
-function close() { panel.value = ''; error.value = '' }
+function close() {
+  if (panel.value==='edit' && editPhoto.value && !confirm('放弃尚未保存的照片？')) return
+  editPhoto.value = ''
+  panel.value = ''
+  error.value = ''
+}
 watch(panel, async value => {
   error.value = ''
   if (!value) { dialog.value?.close(); return }
@@ -123,6 +131,8 @@ function add() {
 }
 
 const messages:Record<string,string> = {
+  'invalid photo':'照片格式或尺寸不支持，请重新拍照。',
+  'photo conflict':'照片或物品已变化，请刷新页面确认后再操作。',
   'location could not be created':'无法创建，请检查编号是否重复、上级位置是否存在。',
   'code required':'请填写收纳盒编号。', 'name required':'请填写物品名称。',
   'invalid batch':'请填写 1 至 1000 个物品名称，数量只能用于单个物品。',
@@ -219,8 +229,8 @@ function deleteBox() {
 function addItems() {
   return run(async () => {
     const id = target.value
-    const result = await api('batch',{location_id:id,names:entries.value,quantity:count.value || null})
-    names.value = count.value = ''
+    const result = await api('batch',{location_id:id,names:entries.value,quantity:count.value || null,photo:newPhoto.value.split(',')[1]})
+    names.value = count.value = newPhoto.value = ''
     close()
     const refresh = !query.value && (!filter.value || filter.value === String(id))
     browse(filter.value ? String(id) : '')
@@ -234,6 +244,19 @@ function move() {
     await api('move',{item_id:s.id,from:s.location_id,to:destination.value,amount:moveAmount.value || null})
     close()
     notice.value = s.name + ' 已转移到 ' + byId.value.get(destination.value!)?.code
+    await search()
+  })
+}
+function changePhoto(remove = false) {
+  const item = editing.value!
+  if (remove && !confirm('确认删除这张照片？该物品在所有收纳盒中共用此图。')) return
+  return run(async () => {
+    const result = await api('items/'+item.id+'/photo',{
+      previous:item.photo_id, photo:remove ? undefined : editPhoto.value.split(',')[1]
+    },remove ? 'DELETE' : 'PUT')
+    item.photo_id = result.photo_id
+    editPhoto.value = ''
+    notice.value = remove ? '照片已删除' : '照片已保存'
     await search()
   })
 }
@@ -385,7 +408,8 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
               <tbody><tr v-for="s in visible" :key="rowKey(s)">
                 <td class="check"><input v-model="selected" type="checkbox" aria-label="选择物品" :value="rowKey(s)"></td>
                 <td class="item"><button @click="editing={...s};panel='edit'">
-                  <span class="item-icon"><Package/></span>
+                  <img v-if="s.photo_id" class="item-icon" :src="'/api/photos/'+s.photo_id+'?thumb=1'" loading="lazy" alt="">
+                  <span v-else class="item-icon"><Package/></span>
                   <span>{{s.name}}<small v-if="s.model">{{s.model}}</small></span>
                 </button></td>
                 <td class="category">{{s.category||'—'}}</td>
@@ -441,10 +465,10 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
       </section>
     </div>
   </main>
-  <dialog ref="dialog" aria-labelledby="drawer-title" @cancel.prevent="!busy&&close()" @click.self="!busy&&close()">
+  <dialog ref="dialog" aria-labelledby="drawer-title" @cancel.prevent="!busy&&!processing&&close()" @click.self="!busy&&!processing&&close()">
     <section v-if="panel" class="drawer" :key="panel">
       <div class="drawer-head"><h2 id="drawer-title">{{panels[panel]}}</h2>
-        <button class="icon" aria-label="关闭" :disabled="busy" @click="close"><X/></button>
+        <button class="icon" aria-label="关闭" :disabled="busy||processing" @click="close"><X/></button>
       </div>
       <div v-if="error||notice" :key="error||notice" class="toast" :class="{error}" :role="error?'alert':'status'">
         <CheckCircle2 v-if="!error"/>{{error||notice}}
@@ -461,12 +485,13 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           <label v-if="entries.length<=1 || count!==''">精确数量（可选）
             <input v-model.number="count" type="number" min="1" step="1" max="9007199254740991" placeholder="留空仅记录有库存">
           </label>
+          <PhotoPicker v-if="entries.length<=1||newPhoto||processing" v-model:draft="newPhoto" v-model:processing="processing" :disabled="busy"/>
           <p v-if="entries.length>1000" class="error">一次最多录入 1000 项。</p>
-          <p v-else-if="entries.length>1 && count!==''" class="warning">批量录入前请清空数量，或保留一个物品名称。</p>
+          <p v-else-if="entries.length>1 && singleOnly" class="warning">批量录入前请清空数量和照片，或保留一个物品名称。</p>
           <p v-else>{{entries.length}} 项 · 每行创建一条新记录，同名物品也会分别保存。</p>
-          <button class="primary" :disabled="busy||!target||!entries.length||entries.length>1000||(entries.length>1&&count!=='')">录入库存</button>
+          <button class="primary" :disabled="busy||processing||!target||!entries.length||entries.length>1000||(entries.length>1&&singleOnly)">录入库存</button>
         </form>
-        <button class="link" @click="createBox(true)"><Plus/>新建收纳盒</button>
+        <button class="link" :disabled="busy||processing" @click="createBox(true)"><Plus/>新建收纳盒</button>
       </template>
       <form v-if="panel==='box'||panel==='boxEdit'" @submit.prevent="saveBox">
         <label>收纳盒编号<input v-model="box.code" data-focus placeholder="编号，例如 A01" required></label>
@@ -480,8 +505,12 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
         <button type="button" :disabled="busy" @click="close">取消</button>
       </form>
       <template v-if="editing && panel==='edit'">
+        <div class="photo-edit">
+          <PhotoPicker :id="editing.photo_id" v-model:draft="editPhoto" v-model:processing="processing" :disabled="busy" @remove="changePhoto(true)"/>
+          <button v-if="editPhoto" class="primary" :disabled="busy||processing" @click="changePhoto()">保存照片</button>
+        </div>
         <form @submit.prevent="saveItem">
-          <label>名称<input data-focus v-model="editing.name" required></label>
+          <label>名称<input v-model="editing.name" required></label>
           <div class="pair">
             <label>型号<input v-model="editing.model"></label><label>分类<input v-model="editing.category"></label>
             <label>标签<input v-model="editing.tags"></label><label>单位<input v-model="editing.unit"></label>
@@ -497,7 +526,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           </select></label>
           <input v-if="editing.mode!=='presence'" v-model.number="editing.quantity" aria-label="数量" type="number" min="1" max="9007199254740991" step="1" required>
           <button class="primary" :disabled="busy">保存数量</button>
-          <button type="button" class="danger" :disabled="busy" @click="removeStock"><Trash2/>移除此位置库存</button>
+          <button type="button" class="danger" :disabled="busy||processing||!!editPhoto" @click="removeStock"><Trash2/>移除此位置库存</button>
         </form>
       </template>
       <form v-if="moving && panel==='move'" @submit.prevent="move">

@@ -29,6 +29,10 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build -o dist/ ./cmd/embedstock
+      - name: Include mobile launcher and guide
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Copy-Item -LiteralPath '手机访问.cmd','README.md' -Destination dist/
       - name: Browser smoke test
         if: runner.os == 'Linux'
         working-directory: frontend
