@@ -3,8 +3,15 @@ import { computed, ref } from 'vue'
 import { Download } from 'lucide-vue-next'
 import { encode } from 'uqr'
 
-const props = defineProps<{ box: { id: number; code: string } }>()
-const address = ref(localStorage.getItem('labelOrigin') || window.location.origin)
+// lan lists this computer's addresses on the local network while phone access
+// is on. A remembered address that is not among them is kept only if it is a
+// name the user typed: a numeric one is this computer under an old address.
+const props = defineProps<{ box: { id: number; code: string }; lan: string[] }>()
+const saved = localStorage.getItem('labelOrigin') || ''
+const numeric = /^https?:\/\/(localhost|[\d.]+|\[[\da-f:]+\])(:\d+)?$/i.test(saved)
+const address = ref(props.lan.length
+  ? (saved && (props.lan.includes(saved) || !numeric) ? saved : props.lan[0])
+  : saved || window.location.origin)
 const origin = computed(() => {
   const input = address.value.trim()
   if (!/^https?:\/\/[^\s/?#@\\]+\/?$/i.test(input)) return null
@@ -56,8 +63,8 @@ function download() {
     </label>
     <p v-if="!origin" role="alert" class="error">请输入含 http:// 或 https:// 的服务地址，不含账号、密码、路径或参数。</p>
     <template v-else>
-      <p v-if="local" class="warning">当前地址仅限本机。手机扫码前，请开启局域网访问，填写手机能打开的电脑地址和端口。</p>
-      <p v-else>请先用同一网络的手机测试地址。标签不包含登录密码。</p>
+      <p v-if="local" class="warning">当前地址仅限本机，手机无法扫码打开。请先在侧栏开启“手机访问”，这里会自动填入电脑的局域网地址。</p>
+      <p v-else>请先用同一网络的手机试扫。标签不包含配对信息，手机需先在“手机访问”中配对一次。</p>
       <img :src="image" :alt="box.code + ' 收纳盒二维码'">
       <code>{{ link }}</code>
       <button class="primary" @click="download"><Download :size="16"/>下载 PNG 标签</button>

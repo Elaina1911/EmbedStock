@@ -16,15 +16,6 @@ func TestLocalOnly(t *testing.T){
  }
 }
 
-func TestLAN(t *testing.T){
- h:=accessHandler(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)}),"0.0.0.0","test-password-123")
- for _,auth:=range []bool{false,true}{
- r:=httptest.NewRequest("GET","http://192.168.1.10:8080/",nil)
- if auth{r.SetBasicAuth("embedstock","test-password-123")}
- w:=httptest.NewRecorder();h.ServeHTTP(w,r)
- want:=401;if auth{want=204};if w.Code!=want{t.Fatalf("got %d want %d",w.Code,want)}
- }
-}
 func TestRestore(t *testing.T){
  dir:=t.TempDir();source:=filepath.Join(dir,"source.db");dest:=filepath.Join(dir,"dest.db")
  db,e:=store.Open(source);if e!=nil{t.Fatal(e)}

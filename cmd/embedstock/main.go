@@ -10,14 +10,10 @@ import (
  "log"
  "net/http"
  "net"
- "net/url"
- "crypto/subtle"
- "strings"
  "os"
  "os/exec"
  "path/filepath"
  "runtime"
- "time"
  "github.com/Elaina1911/EmbedStock/internal/store"
  "github.com/Elaina1911/EmbedStock/internal/httpapi"
 )
@@ -28,13 +24,13 @@ var assets embed.FS
 func main(){
  dir:=flag.String("data","", "inventory data directory")
  port:=flag.String("port","8080","local HTTP port")
- bind:=flag.String("bind","127.0.0.1","listen address; LAN requires EMBEDSTOCK_PASSWORD")
+ lan:=flag.Bool("lan",false,"turn on phone access for paired devices on the private LAN and print the pairing link")
  restore:=flag.String("restore","","restore snapshot before starting; existing database must be absent")
  interactive:=flag.Bool("interactive",len(os.Args)==1,"show startup dialogs on Windows")
  flag.Parse()
  var confirm confirmMigration
  if runtime.GOOS=="windows" && *interactive {confirm=askMigration}
- if err:=serve(*dir,*port,*bind,*restore,confirm);err!=nil{
+ if err:=serve(*dir,*port,*restore,*lan,confirm);err!=nil{
   if err==errCancelled{return}
   log.Print(err)
   if confirm!=nil {showStartupError(err)}
@@ -42,11 +38,11 @@ func main(){
  }
 }
 
-func serve(dir,port,bind,restore string,confirm confirmMigration)error{
- password:=os.Getenv("EMBEDSTOCK_PASSWORD")
- if bind!="127.0.0.1" && len(password)<12 {return fmt.Errorf("LAN mode requires EMBEDSTOCK_PASSWORD of at least 12 characters")}
- addr:=net.JoinHostPort(bind,port)
- listener,e:=net.Listen("tcp",addr)
+func serve(dir,port,restore string,lan bool,confirm confirmMigration)error{
+ // The loopback port doubles as the single-instance lock. Take it before
+ // touching any data, and keep it for the life of the process.
+ addr:=net.JoinHostPort("127.0.0.1",port)
+ listener,e:=net.Listen("tcp4",addr)
  if e!=nil {return fmt.Errorf("无法监听 %s。请检查是否已启动 EmbedStock，或端口被其他程序占用。\n%w",addr,e)}
  defer listener.Close()
  legacy:=""
@@ -59,49 +55,34 @@ func serve(dir,port,bind,restore string,confirm confirmMigration)error{
  db,e:=store.Open(filepath.Join(dir,"inventory.db"));if e!=nil {return fmt.Errorf("无法打开库存目录 %s：%w",dir,e)}
  defer db.Close()
  web,e:=fs.Sub(assets,"web");if e!=nil {return e}
- mux:=http.NewServeMux()
- mux.Handle("/api/",httpapi.New(db))
- mux.Handle("/",http.FileServer(http.FS(web)))
- srv:=&http.Server{Addr:addr,Handler:accessHandler(mux,bind,password),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
+ app:=http.NewServeMux()
+ app.Handle("/api/",httpapi.New(db))
+ app.Handle("/",http.FileServer(http.FS(web)))
+ access,e:=openPhoneAccess(dir,port,app,lanAddresses);if e!=nil {return e}
+ if lan {if e=access.set(true);e!=nil {return e}}
+ go access.watch()
+ local:=http.NewServeMux()
+ local.Handle("/api/access",access)
+ local.Handle("/",app)
  log.Printf("Data directory: %s",dir)
- log.Printf("EmbedStock: http://%s",srv.Addr)
+ log.Printf("EmbedStock: http://%s",addr)
+ // The pairing link is a long-lived secret. Print it only on request.
+ if status:=access.status();lan {
+  for _,link:=range status.Links {log.Printf("Phone pairing link: %s",link)}
+  if len(status.Links)==0 {log.Printf("Phone access is on, but no private network address is available yet. Read the pairing link later from http://%s/api/access",addr)}
+ } else if status.Enabled {
+  log.Printf("Phone access is on for paired devices (%d private network address(es))",len(status.Links))
+ }
  // Double-click launch only. Never open a browser for a configured server
  // or before we own the port (another process might be listening).
  if runtime.GOOS=="windows" && len(os.Args)==1 {
   go func(){
-   if err:=exec.Command("rundll32.exe","url.dll,FileProtocolHandler","http://"+srv.Addr).Run();err!=nil{
-    log.Printf("Open http://%s in your browser (%v)",srv.Addr,err)
+   if err:=exec.Command("rundll32.exe","url.dll,FileProtocolHandler","http://"+addr).Run();err!=nil{
+    log.Printf("Open http://%s in your browser (%v)",addr,err)
    }
   }()
  }
- return srv.Serve(listener)
-}
-
-func localOnly(next http.Handler) http.Handler {return accessHandler(next,"127.0.0.1","")}
-func accessHandler(next http.Handler,bind,password string) http.Handler {
- return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-  host,_,err:=net.SplitHostPort(r.Host)
-  if err!=nil{host=r.Host}
-  ip:=net.ParseIP(strings.Trim(host,"[]"))
-  if bind=="127.0.0.1" && !strings.EqualFold(host,"localhost")&&(ip==nil||!ip.IsLoopback()){
-   http.Error(w,"invalid host",http.StatusForbidden);return
-  }
-  if origin:=r.Header.Get("Origin");origin!=""{
-   u,e:=url.Parse(origin)
-   if e!=nil||u.Scheme!="http"||!strings.EqualFold(u.Host,r.Host){
-    http.Error(w,"invalid origin",http.StatusForbidden);return
-   }
-  }
-  if r.Header.Get("Sec-Fetch-Site")=="cross-site"{
-   http.Error(w,"cross-site request",http.StatusForbidden);return
-  }
-  if bind!="127.0.0.1"{
-   user,pass,ok:=r.BasicAuth();if !ok||user!="embedstock"||subtle.ConstantTimeCompare([]byte(pass),[]byte(password))!=1{w.Header().Set("WWW-Authenticate",`Basic realm="EmbedStock"`);http.Error(w,"authentication required",401);return}
-  }
-  w.Header().Set("X-Content-Type-Options","nosniff")
-  w.Header().Set("X-Frame-Options","DENY")
-  next.ServeHTTP(w,r)
- })
+ return newServer(localOnly(local)).Serve(listener)
 }
 
 func restoreSnapshot(source,dest string) error{

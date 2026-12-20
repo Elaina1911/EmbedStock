@@ -3,17 +3,18 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   ArrowRightLeft, Boxes, Box, CheckCircle2, ChevronRight, Download, MapPin,
   Moon, Package, Pencil, Plus, QrCode, Search, Sparkles, Sun, X, ArrowUpDown,
-  ArrowDown, ArrowUp, FileSpreadsheet, Archive, Trash2, LoaderCircle
+  ArrowDown, ArrowUp, FileSpreadsheet, Archive, Trash2, LoaderCircle, Smartphone
 } from 'lucide-vue-next'
 import BoxLabel from './BoxLabel.vue'
 import PhotoPicker from './PhotoPicker.vue'
+import PhoneAccess from './PhoneAccess.vue'
 
 type Location = {id:number; code:string; name:string; notes:string; parent_id:number|null}
 type Stock = {
   id:number; name:string; model:string; code:string; location_id:number; photo_id:number
   quantity:number|null; mode:string; category:string; tags:string; specs:string; notes:string; unit:string
 }
-const panels = {add:'快速录入', box:'创建收纳盒', move:'库存转移', edit:'物品详情', boxEdit:'编辑收纳盒', qr:'二维码标签'}
+const panels = {add:'快速录入', box:'创建收纳盒', move:'库存转移', edit:'物品详情', boxEdit:'编辑收纳盒', qr:'二维码标签', phone:'手机访问'}
 const panel = ref<keyof typeof panels | ''>('')
 const page = ref<'items'|'boxes'|'ai'>('items')
 const dark = ref(localStorage.getItem('theme') === 'dark')
@@ -30,6 +31,10 @@ const title = computed(() => page.value === 'boxes' ? '收纳位置' : page.valu
   : current.value ? boxTitle(current.value) : filter.value ? '位置不可用' : '全部物品')
 const ready = ref(false), busy = ref(false), searching = ref(false)
 const error = ref(''), notice = ref(''), searchError = ref('')
+// Phone access is managed on the computer that runs EmbedStock. The server
+// has no such endpoint for other devices, which leaves this null there.
+const phone = ref<{enabled:boolean; links:string[]}|null>(null)
+const lanOrigins = computed(() => (phone.value?.links || []).map(link => new URL(link).origin))
 const names = ref(''), target = ref<number|null>(null), count = ref<number|''>('')
 const entries = computed(() => names.value.split('\n').map(n => n.trim()).filter(Boolean))
 const moving = ref<Stock|null>(null), destination = ref<number|null>(null), moveAmount = ref<number|''>('')
@@ -148,7 +153,7 @@ const messages:Record<string,string> = {
 async function api(path:string, body?:unknown, method = body === undefined ? 'GET' : 'POST') {
   const response = await fetch('/api/' + path, {method,
     headers:body === undefined ? {} : {'Content-Type':'application/json'},body:JSON.stringify(body)})
-  if (response.status === 401) throw new Error('请刷新页面并重新登录。')
+  if (response.status === 401) throw new Error('此设备的配对已失效。请在电脑的 EmbedStock 中打开“手机访问”，重新扫码。')
   const data = await response.json()
   if (!response.ok) throw new Error(messages[data.error] || data.error || '请求失败')
   return data
@@ -185,7 +190,21 @@ async function search() {
     if (ticket === sequence) searching.value = false
   }
 }
+async function loadPhone() {
+  const response = await fetch('/api/access')
+  phone.value = response.ok ? await response.json() : null
+}
+// Both panels show this computer's current addresses, so ask again first.
+async function openAccess(name:'phone'|'qr') {
+  try { await loadPhone() } catch { /* keep the last known state */ }
+  panel.value = name
+}
+function setPhone(enabled:boolean) {
+  if (!enabled && !confirm('关闭后，已配对的手机将立即无法访问。确认关闭？')) return
+  return run(async () => { phone.value = await api('access',{enabled},'PUT') })
+}
 async function load() {
+  await loadPhone()
   locations.value = await api('locations')
   ready.value = true
   await search()
@@ -329,6 +348,9 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
       <small v-if="ready&&!locations.length">创建后可在这里快速切换</small>
     </div>
     <div class="utilities">
+      <button v-if="phone" aria-label="手机访问" :title="phone.enabled?'手机访问已开启':'手机访问'" @click="openAccess('phone')">
+        <Smartphone/><span>手机访问{{phone.enabled?' · 已开启':''}}</span>
+      </button>
       <a href="/api/backup" aria-label="备份数据库" title="备份数据库"><Download/><span>备份数据库</span></a>
       <button :aria-label="dark?'浅色模式':'深色模式'" :title="dark?'浅色模式':'深色模式'" @click="toggleTheme">
         <Sun v-if="dark"/><Moon v-else/><span>{{dark?'浅色模式':'深色模式'}}</span>
@@ -361,7 +383,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
             <p v-else-if="!filter">{{locations.length}} 个收纳盒 · {{visible.length}} 条库存记录</p>
           </div>
           <div class="actions" v-if="page==='items' && locations.length && (!filter||current)">
-            <button v-if="current" class="icon" title="二维码标签" aria-label="二维码标签" @click="box=current;panel='qr'"><QrCode/></button>
+            <button v-if="current" class="icon" title="二维码标签" aria-label="二维码标签" @click="box=current;openAccess('qr')"><QrCode/></button>
             <button class="primary" @click="add"><Plus/>添加物品</button>
           </div>
           <button v-if="page==='boxes'" class="primary" @click="createBox()"><Plus/>创建收纳盒</button>
@@ -440,7 +462,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
         <div v-else-if="page==='boxes'" class="box-grid">
           <article class="card" v-for="l in locations" :key="l.id">
             <div class="actions"><span class="item-icon"><Box/></span>
-              <button class="icon" aria-label="二维码标签" title="二维码标签" @click="box=l;panel='qr'"><QrCode/></button>
+              <button class="icon" aria-label="二维码标签" title="二维码标签" @click="box=l;openAccess('qr')"><QrCode/></button>
               <button class="icon" aria-label="编辑收纳盒" title="编辑收纳盒" @click="box={...l};panel='boxEdit'"><Pencil/></button>
             </div>
             <small v-if="l.parent_id">{{ancestors(l).map(p=>p.code).join(' / ')}}</small>
@@ -473,7 +495,8 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
       <div v-if="error||notice" :key="error||notice" class="toast" :class="{error}" :role="error?'alert':'status'">
         <CheckCircle2 v-if="!error"/>{{error||notice}}
       </div>
-      <BoxLabel v-if="panel==='qr'" :box="box"/>
+      <BoxLabel v-if="panel==='qr'" :box="box" :lan="lanOrigins"/>
+      <PhoneAccess v-if="panel==='phone'&&phone" :state="phone" :busy="busy" @set="setPhone" @refresh="run(loadPhone)"/>
       <template v-if="panel==='add'">
         <form @submit.prevent="addItems">
           <label>放在哪里
