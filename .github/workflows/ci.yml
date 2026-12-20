@@ -27,6 +27,19 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build -o dist/ ./cmd/embedstock
+      - name: Browser smoke test
+        if: runner.os == 'Linux'
+        working-directory: frontend
+        run: |
+          npx playwright install --with-deps chromium
+          ../dist/embedstock -port 18080 -data "$(mktemp -d)" &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/api/locations; then break; fi
+            sleep 1
+          done
+          npm run e2e
       - uses: actions/upload-artifact@v4
         with:
           name: embedstock-${{ matrix.os }}
