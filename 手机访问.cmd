@@ -16,5 +16,5 @@ powershell.exe -NoProfile -Command ^
   "$ip=$ips[$n-1]; $bytes=New-Object byte[] 9; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes);" ^
   "$env:EMBEDSTOCK_PASSWORD=[BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant();" ^
   "Write-Host ('手机和电脑访问 http://'+$ip+':8080'); Write-Host '用户名 embedstock'; Write-Host '本次密码' $env:EMBEDSTOCK_PASSWORD;" ^
-  "Write-Host '按 Ctrl+C 停止。再次启动会生成新密码。'; & .\embedstock.exe -bind $ip"
+  "Write-Host '按 Ctrl+C 停止。再次启动会生成新密码。'; & .\embedstock.exe -interactive -bind $ip"
 pause

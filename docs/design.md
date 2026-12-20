@@ -27,6 +27,8 @@ Resource endpoints for items, locations and stock, explicit transactional move a
 Test multi-location stock, mixed quantities, atomic move, nested location cycles, deletion constraints, Chinese/model search, batch input, backup/restore, attachment validation and desktop/mobile layouts. Build and run on Windows; LAN access from phone is a separate real-device check.
 
 ## Box workflow
+Windows launches without arguments and the phone launcher use interactive startup. If the default portable database is absent and the old AppData database exists, require confirmation before copying it through the snapshot restore path. Declining or a failed copy must exit before opening SQLite. A portable database always takes precedence. Explicit data and restore arguments bypass discovery. Reserve the listening port first so an occupied port cannot trigger an unwanted migration.
+
 Windows starts the browser only on argument-free launch after binding the local port. The empty workspace leads directly from creating a box into quick entry. POST /api/batch accepts an optional positive safe integer quantity for exactly one nonblank name. Omitting it preserves presence mode. A mixed list with a single count is rejected atomically.
 
 Location labels encode /?location=<id> on a user-specified origin. PNG rendering is local. Never encode credentials. The browser remembers the origin after download. Invalid or deleted IDs show a missing-location message instead of falling back to unrelated stock. The active box takes precedence over the last quick-entry destination. Tests use a fresh disposable database and decode the downloaded image before navigating.

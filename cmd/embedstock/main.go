@@ -30,31 +30,40 @@ func main(){
  port:=flag.String("port","8080","local HTTP port")
  bind:=flag.String("bind","127.0.0.1","listen address; LAN requires EMBEDSTOCK_PASSWORD")
  restore:=flag.String("restore","","restore snapshot before starting; existing database must be absent")
+ interactive:=flag.Bool("interactive",len(os.Args)==1,"show startup dialogs on Windows")
  flag.Parse()
- password:=os.Getenv("EMBEDSTOCK_PASSWORD")
- if *bind!="127.0.0.1" && len(password)<12 {log.Fatal("LAN mode requires EMBEDSTOCK_PASSWORD of at least 12 characters")}
- if *dir=="" {
-  exe,e:=os.Executable();if e!=nil {log.Fatal(e)}
-  *dir=filepath.Join(filepath.Dir(exe),"data")
-  if _,e=os.Stat(filepath.Join(*dir,"inventory.db"));os.IsNotExist(e){
-   if base,err:=os.UserConfigDir();err==nil{
-    legacy:=filepath.Join(base,"EmbedStock","inventory.db")
-    if _,err=os.Stat(legacy);err==nil && *restore==""{log.Fatalf("Existing inventory at %s. Start with -restore %q to migrate, or -data to select the original directory.",legacy,legacy)}
-   }
-  }
+ var confirm confirmMigration
+ if runtime.GOOS=="windows" && *interactive {confirm=askMigration}
+ if err:=serve(*dir,*port,*bind,*restore,confirm);err!=nil{
+  if err==errCancelled{return}
+  log.Print(err)
+  if confirm!=nil {showStartupError(err)}
+  os.Exit(1)
  }
- if e:=os.MkdirAll(*dir,0700);e!=nil {log.Fatal(e)}
- if *restore!=""{if e:=restoreSnapshot(*restore,filepath.Join(*dir,"inventory.db"));e!=nil{log.Fatal(e)}}
- db,e:=store.Open(filepath.Join(*dir,"inventory.db"));if e!=nil {log.Fatal(e)}
+}
+
+func serve(dir,port,bind,restore string,confirm confirmMigration)error{
+ password:=os.Getenv("EMBEDSTOCK_PASSWORD")
+ if bind!="127.0.0.1" && len(password)<12 {return fmt.Errorf("LAN mode requires EMBEDSTOCK_PASSWORD of at least 12 characters")}
+ addr:=net.JoinHostPort(bind,port)
+ listener,e:=net.Listen("tcp",addr)
+ if e!=nil {return fmt.Errorf("无法监听 %s。请检查是否已启动 EmbedStock，或端口被其他程序占用。\n%w",addr,e)}
+ defer listener.Close()
+ legacy:=""
+ if dir=="" {
+  exe,e:=os.Executable();if e!=nil {return e}
+  dir=filepath.Join(filepath.Dir(exe),"data")
+  if base,err:=os.UserConfigDir();err==nil {legacy=filepath.Join(base,"EmbedStock","inventory.db")}
+ }
+ if e=prepareData(dir,restore,legacy,confirm);e!=nil{return e}
+ db,e:=store.Open(filepath.Join(dir,"inventory.db"));if e!=nil {return fmt.Errorf("无法打开库存目录 %s：%w",dir,e)}
  defer db.Close()
- web,e:=fs.Sub(assets,"web");if e!=nil {log.Fatal(e)}
+ web,e:=fs.Sub(assets,"web");if e!=nil {return e}
  mux:=http.NewServeMux()
  mux.Handle("/api/",httpapi.New(db))
  mux.Handle("/",http.FileServer(http.FS(web)))
- srv:=&http.Server{Addr:net.JoinHostPort(*bind,*port),Handler:accessHandler(mux,*bind,password),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
- listener,e:=net.Listen("tcp",srv.Addr)
- if e!=nil {log.Fatal(e)}
- log.Printf("Data directory: %s",*dir)
+ srv:=&http.Server{Addr:addr,Handler:accessHandler(mux,bind,password),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
+ log.Printf("Data directory: %s",dir)
  log.Printf("EmbedStock: http://%s",srv.Addr)
  // Double-click launch only. Never open a browser for a configured server
  // or before we own the port (another process might be listening).
@@ -65,7 +74,7 @@ func main(){
    }
   }()
  }
- log.Fatal(srv.Serve(listener))
+ return srv.Serve(listener)
 }
 
 func localOnly(next http.Handler) http.Handler {return accessHandler(next,"127.0.0.1","")}
