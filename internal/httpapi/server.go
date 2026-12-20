@@ -55,15 +55,15 @@ func New(db *sql.DB) http.Handler {
  m.HandleFunc("GET /api/search",func(w http.ResponseWriter,r *http.Request){
   q:=strings.TrimSpace(r.URL.Query().Get("q"))
   loc:=r.URL.Query().Get("location")
-  rows,e:=db.QueryContext(r.Context(),`SELECT i.id,i.name,i.model,i.category,i.tags,i.specs,i.notes,s.location_id,l.code,s.quantity,s.mode
+  rows,e:=db.QueryContext(r.Context(),`SELECT i.id,i.name,i.model,i.category,i.tags,i.specs,i.notes,i.unit,s.location_id,l.code,s.quantity,s.mode
   FROM items i JOIN stock s ON s.item_id=i.id JOIN locations l ON l.id=s.location_id
   WHERE instr(lower(i.name||' '||i.model||' '||i.category||' '||i.tags||' '||i.specs||' '||i.notes||' '||l.code||' '||l.name),lower(?))>0
   AND (?='' OR CAST(l.id AS TEXT)=?) ORDER BY i.name,i.id,l.code`,q,loc,loc)
   if e!=nil {fail(w,500,"query failed");return};defer rows.Close()
   out:=[]map[string]any{}
-  for rows.Next(){var id,lid int64;var name,model,category,tags,specs,notes,code,mode string;var qty *int64
-   if rows.Scan(&id,&name,&model,&category,&tags,&specs,&notes,&lid,&code,&qty,&mode)!=nil {fail(w,500,"query failed");return}
-   out=append(out,map[string]any{"id":id,"name":name,"model":model,"category":category,"tags":tags,"specs":specs,"notes":notes,"location_id":lid,"code":code,"quantity":qty,"mode":mode})
+  for rows.Next(){var id,lid int64;var name,model,category,tags,specs,notes,unit,code,mode string;var qty *int64
+   if rows.Scan(&id,&name,&model,&category,&tags,&specs,&notes,&unit,&lid,&code,&qty,&mode)!=nil {fail(w,500,"query failed");return}
+   out=append(out,map[string]any{"id":id,"name":name,"model":model,"category":category,"tags":tags,"specs":specs,"notes":notes,"unit":unit,"location_id":lid,"code":code,"quantity":qty,"mode":mode})
   }
   if rows.Err()!=nil {fail(w,500,"query failed");return};reply(w,out)
  })
@@ -73,5 +73,6 @@ func New(db *sql.DB) http.Handler {
   if e:=store.Move(r.Context(),db,p.ItemID,p.From,p.To,p.Amount);e!=nil {fail(w,409,"move failed");return}
   reply(w,map[string]bool{"ok":true})
  })
+ editRoutes(m,db)
  return m
 }
