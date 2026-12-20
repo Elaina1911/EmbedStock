@@ -74,5 +74,6 @@ func New(db *sql.DB) http.Handler {
   reply(w,map[string]bool{"ok":true})
  })
  editRoutes(m,db)
+ backupRoutes(m,db)
  return m
 }
