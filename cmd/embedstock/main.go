@@ -2,6 +2,9 @@ package main
 
 import (
  "flag"
+ "database/sql"
+ "fmt"
+ _ "modernc.org/sqlite"
  "embed"
  "io/fs"
  "log"
@@ -24,6 +27,7 @@ func main(){
  dir:=flag.String("data","", "inventory data directory")
  port:=flag.String("port","8080","local HTTP port")
  bind:=flag.String("bind","127.0.0.1","listen address; LAN requires EMBEDSTOCK_PASSWORD")
+ restore:=flag.String("restore","","restore snapshot before starting; existing database must be absent")
  flag.Parse()
  password:=os.Getenv("EMBEDSTOCK_PASSWORD")
  if *bind!="127.0.0.1" && len(password)<12 {log.Fatal("LAN mode requires EMBEDSTOCK_PASSWORD of at least 12 characters")}
@@ -32,6 +36,7 @@ func main(){
   *dir=filepath.Join(base,"EmbedStock")
  }
  if e:=os.MkdirAll(*dir,0700);e!=nil {log.Fatal(e)}
+ if *restore!=""{if e:=restoreSnapshot(*restore,filepath.Join(*dir,"inventory.db"));e!=nil{log.Fatal(e)}}
  db,e:=store.Open(filepath.Join(*dir,"inventory.db"));if e!=nil {log.Fatal(e)}
  defer db.Close()
  web,e:=fs.Sub(assets,"web");if e!=nil {log.Fatal(e)}
@@ -68,4 +73,18 @@ func accessHandler(next http.Handler,bind,password string) http.Handler {
   w.Header().Set("X-Frame-Options","DENY")
   next.ServeHTTP(w,r)
  })
+}
+
+func restoreSnapshot(source,dest string) error{
+ if _,e:=os.Stat(dest);!os.IsNotExist(e){return fmt.Errorf("destination exists or inaccessible; move old database aside first")}
+ if _,e:=os.Stat(source);e!=nil{return e}
+ db,e:=sql.Open("sqlite",source);if e!=nil{return e};defer db.Close()
+ var check string;var version int
+ if e=db.QueryRow("PRAGMA integrity_check").Scan(&check);e!=nil||check!="ok"{return fmt.Errorf("invalid snapshot")}
+ if e=db.QueryRow("PRAGMA user_version").Scan(&version);e!=nil||version!=1{return fmt.Errorf("unsupported snapshot version")}
+ for _,table:=range []string{"items","locations","stock"}{var n int;if e=db.QueryRow("SELECT count(*) FROM "+table).Scan(&n);e!=nil{return e}}
+ rows,e:=db.Query("PRAGMA foreign_key_check");if e!=nil{return e};bad:=rows.Next();e=rows.Err();rows.Close();if bad||e!=nil{return fmt.Errorf("invalid snapshot references")}
+ tmp,e:=os.CreateTemp(filepath.Dir(dest),".restore-");if e!=nil{return e};path:=tmp.Name();tmp.Close();os.Remove(path);defer os.Remove(path)
+ if _,e=db.Exec("VACUUM INTO ?",path);e!=nil{return e}
+ return os.Link(path,dest)
 }
