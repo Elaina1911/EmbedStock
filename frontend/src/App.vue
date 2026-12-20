@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import {ref,onMounted,watch} from 'vue'
 type Location={id:number;code:string;name:string}
-type Stock={id:number;name:string;model:string;code:string;location_id:number;quantity:number|null;mode:string}
+type Stock={id:number;name:string;model:string;code:string;location_id:number;quantity:number|null;mode:string;category:string;tags:string;specs:string;notes:string;unit:string}
 const locations=ref<Location[]>([]), rows=ref<Stock[]>([])
 const query=ref(''), filter=ref(''), code=ref(''), boxName=ref(''), names=ref(''), target=ref<number|null>(null)
 const error=ref(''), notice=ref(''), busy=ref(false)
 const moving=ref<Stock|null>(null), destination=ref<number|null>(null)
+const editing=ref<Stock|null>(null)
 let sequence=0
-async function api(path:string,body?:unknown){
- const r=await fetch('/api/'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+async function api(path:string,body?:unknown,method='POST'){
+ const r=await fetch('/api/'+path,body===undefined?{method:method==='POST'?'GET':method}:{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
  const data=await r.json()
  if(!r.ok)throw new Error(data.error||'请求失败')
  return data
@@ -27,6 +28,9 @@ async function run(fn:()=>Promise<void>){
 function addBox(){return run(async()=>{const result=await api('locations',{code:code.value,name:boxName.value});code.value='';boxName.value='';target.value=result.id;await load();notice.value='收纳盒已创建'})}
 function addItems(){return run(async()=>{const result=await api('batch',{location_id:target.value,names:names.value.split('\n')});names.value='';await search();notice.value='已录入 '+result.count+' 项'})}
 function move(){return run(async()=>{if(!moving.value)return;await api('move',{item_id:moving.value.id,from:moving.value.location_id,to:destination.value});moving.value=null;await search();notice.value='转移成功'})}
+function saveItem(){return run(async()=>{const s=editing.value;if(!s)return;await api('items/'+s.id,{name:s.name,model:s.model,category:s.category,tags:s.tags,specs:s.specs,notes:s.notes,unit:s.unit},'PUT');await search();notice.value='物品资料已保存'})}
+function saveQuantity(){return run(async()=>{const s=editing.value;if(!s)return;await api('stock',{item_id:s.id,location_id:s.location_id,mode:s.mode,quantity:s.mode==='presence'?null:s.quantity},'PUT');await search();notice.value='库存数量已保存'})}
+function removeStock(){const s=editing.value;if(!s||!window.confirm('确认移除此位置的库存？'))return;return run(async()=>{await api('stock/'+s.id+'/'+s.location_id,undefined,'DELETE');editing.value=null;await search();notice.value='库存已移除'})}
 watch([query,filter],search)
 onMounted(()=>run(load))
 </script>
@@ -37,7 +41,8 @@ onMounted(()=>run(load))
  <p v-if="error" role="alert" class="error">{{error}}</p><p v-if="notice" role="status">{{notice}}</p>
  <div class="layout">
  <section><h2>库存 <small>{{rows.length}} 条位置记录</small></h2><p v-if="!rows.length">没有匹配的物品。可以在右侧快速录入。</p>
- <article v-for="s in rows" :key="s.id+':'+s.location_id"><div><strong>{{s.name}}</strong><small v-if="s.model">{{s.model}}</small><div class="location">{{s.code}} · {{s.quantity===null?'有库存':(s.mode==='estimated'?'约 ':'')+s.quantity}}</div></div><button @click="moving=s;destination=null">转移</button></article>
+ <article v-for="s in rows" :key="s.id+':'+s.location_id"><div><strong>{{s.name}}</strong><small v-if="s.model">{{s.model}}</small><div class="location">{{s.code}} · {{s.quantity===null?'有库存':(s.mode==='estimated'?'约 ':'')+s.quantity}}</div></div><div><button @click="editing={...s}">编辑</button> <button @click="moving=s;destination=null">转移</button></div></article>
+ <div v-if="editing" class="editor"><h3>编辑物品</h3><form @submit.prevent="saveItem"><label>名称</label><input v-model="editing.name" required><label>型号</label><input v-model="editing.model"><label>分类</label><input v-model="editing.category"><label>标签</label><input v-model="editing.tags"><label>规格</label><input v-model="editing.specs"><label>备注</label><textarea v-model="editing.notes"></textarea><label>单位</label><input v-model="editing.unit"><button :disabled="busy">保存物品资料</button></form><form @submit.prevent="saveQuantity"><label>数量模式</label><select v-model="editing.mode"><option value="presence">仅记录存在</option><option value="exact">精确数量</option><option value="estimated">估算数量</option></select><input v-if="editing.mode!=='presence'" v-model.number="editing.quantity" type="number" min="1" step="1" required><button :disabled="busy">保存数量</button><button type="button" :disabled="busy" @click="removeStock">移除此位置库存</button><button type="button" @click="editing=null">关闭</button></form></div>
  <form v-if="moving" @submit.prevent="move"><h3>转移 {{moving.name}}</h3><select v-model="destination" required><option :value="null" disabled>目标收纳盒</option><option v-for="l in locations.filter(x=>x.id!==moving?.location_id)" :key="l.id" :value="l.id">{{l.code}} {{l.name}}</option></select><button :disabled="busy||destination===null">确认全部转移</button><button type="button" @click="moving=null">取消</button></form>
  </section>
  <aside><section><h2>快速录入</h2><form @submit.prevent="addItems"><label>放在哪里</label><select v-model="target" required><option :value="null" disabled>先创建收纳盒</option><option v-for="l in locations" :key="l.id" :value="l.id">{{l.code}} {{l.name}}</option></select><label>物品名称（每行一个）</label><textarea v-model="names" rows="5" placeholder="HPM5361&#10;STM32H723 开发板&#10;ICM42688 模块" required></textarea><button :disabled="busy||!target||!names.trim()">录入库存</button></form></section>
