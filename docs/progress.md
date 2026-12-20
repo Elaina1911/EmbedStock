@@ -20,3 +20,8 @@ Record actual commands, results and remaining blockers here. Do not mark milesto
 - Added mobile camera and gallery inputs, transactional single-item covers, thumbnail loading, replacement and deletion checks, v1 to v2 migration, snapshot support and a Windows phone launcher. General attachments and CSV import remain open.
 - Repeated the Windows checks above with all three Go packages and three Playwright workflows passing. Verified camera input attributes, image reduction from 2400 to 1440 pixels, invalid image rejection, 120px preview, stale edits, movement, replacement and deletion. Tested launcher cancellation and simulated private IP selection without opening a network listener.
 - Restored an actual v1 snapshot of seven synthetic inventory rows into an empty directory using -restore, added a photo, downloaded a v2 backup and restored it to another empty directory. Checked row count, quantity and byte equality of the uploaded JPEG. Physical mobile camera, Wi-Fi and firewall behavior remain untested.
+
+2026-12-20 — Windows startup with legacy data
+
+- Reproduced exit code 1 on argument-free launch when a legacy inventory exists. Earlier E2E runs used -data and bypassed discovery. Added Windows confirmation, visible errors and tests for cancellation, invalid input, migration and repeat launches.
+- Windows go vet, go test and race tests passed with the toolchain above. Exercised actual Win32 dialogs in a temporary AppData environment. Verified port-conflict feedback, cancellation without a database and confirmation with seven synthetic records, schema v2 and unchanged source bytes. Browser handoff remains dependent on Windows URL associations.

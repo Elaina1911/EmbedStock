@@ -41,7 +41,9 @@ $env:EMBEDSTOCK_PASSWORD = 'replace-with-your-own-long-password'
 .\embedstock.exe -restore "D:\backup\EmbedStock.db"
 ```
 
-恢复拒绝覆盖已有数据库。默认数据目录为 exe 所在目录下的 data，可用 -data 指定其他目录。若检测到旧版 AppData 库存且便携目录没有数据库，程序会停止并提示迁移命令，避免误以为库存丢失。迁移保留原数据库。请将程序放在可写目录。
+恢复拒绝覆盖已有数据库。默认数据目录为 exe 所在目录下的 data，可用 -data 指定其他目录。请将程序放在可写目录。
+
+若便携目录没有数据库、AppData 中有旧库存，双击 Windows 程序或运行手机访问脚本会询问是否迁移。关闭旧程序，点“是”复制并打开库存，点“否”退出。旧文件保留不变，今后请固定使用同一目录中的新版程序，两份库存不会同步。有参数的命令行启动默认只输出错误提示，可加 -interactive 启用 Windows 弹窗。
 
 ## 源码构建
 
