@@ -8,6 +8,13 @@ import (
 )
 
 func editRoutes(m *http.ServeMux,db *sql.DB){
+ m.HandleFunc("PUT /api/locations/{id}",func(w http.ResponseWriter,r *http.Request){
+  var p struct{Code,Name,Notes string;ParentID *int64 `json:"parent_id"`}
+  if !decode(w,r,&p){return}
+  p.Code=strings.TrimSpace(p.Code);if p.Code==""{fail(w,400,"code required");return}
+  res,e:=db.ExecContext(r.Context(),"UPDATE locations SET code=?,name=?,notes=?,parent_id=? WHERE id=?",p.Code,p.Name,p.Notes,p.ParentID,r.PathValue("id"))
+  changed(w,res,e)
+ })
  m.HandleFunc("PUT /api/items/{id}",func(w http.ResponseWriter,r *http.Request){
   id,e:=strconv.ParseInt(r.PathValue("id"),10,64);if e!=nil||id<=0{fail(w,400,"invalid id");return}
   var p struct{Name,Model,Category,Tags,Specs,Notes,Unit string}
