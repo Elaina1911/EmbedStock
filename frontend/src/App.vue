@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import {ref,onMounted,watch} from 'vue'
-type Location={id:number;code:string;name:string}
+type Location={id:number;code:string;name:string;notes:string;parent_id:number|null}
 type Stock={id:number;name:string;model:string;code:string;location_id:number;quantity:number|null;mode:string;category:string;tags:string;specs:string;notes:string;unit:string}
 const locations=ref<Location[]>([]), rows=ref<Stock[]>([])
 const query=ref(''), filter=ref(''), code=ref(''), boxName=ref(''), names=ref(''), target=ref<number|null>(null)
 const error=ref(''), notice=ref(''), busy=ref(false)
 const moving=ref<Stock|null>(null), destination=ref<number|null>(null)
 const editing=ref<Stock|null>(null)
+const boxEdit=ref<Location|null>(null)
 let sequence=0
 async function api(path:string,body?:unknown,method='POST'){
  const r=await fetch('/api/'+path,body===undefined?{method:method==='POST'?'GET':method}:{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
@@ -31,6 +32,8 @@ function move(){return run(async()=>{if(!moving.value)return;await api('move',{i
 function saveItem(){return run(async()=>{const s=editing.value;if(!s)return;await api('items/'+s.id,{name:s.name,model:s.model,category:s.category,tags:s.tags,specs:s.specs,notes:s.notes,unit:s.unit},'PUT');await search();notice.value='物品资料已保存'})}
 function saveQuantity(){return run(async()=>{const s=editing.value;if(!s)return;await api('stock',{item_id:s.id,location_id:s.location_id,mode:s.mode,quantity:s.mode==='presence'?null:s.quantity},'PUT');await search();notice.value='库存数量已保存'})}
 function removeStock(){const s=editing.value;if(!s||!window.confirm('确认移除此位置的库存？'))return;return run(async()=>{await api('stock/'+s.id+'/'+s.location_id,undefined,'DELETE');editing.value=null;await search();notice.value='库存已移除'})}
+function saveBox(){return run(async()=>{const b=boxEdit.value;if(!b)return;await api('locations/'+b.id,{code:b.code,name:b.name,notes:b.notes,parent_id:b.parent_id},'PUT');boxEdit.value=null;await load();notice.value='收纳盒已更新'})}
+function deleteBox(){const b=boxEdit.value;if(!b||!window.confirm('确认删除空收纳盒？'))return;return run(async()=>{await api('locations/'+b.id,undefined,'DELETE');if(target.value===b.id)target.value=null;if(filter.value===String(b.id))filter.value='';boxEdit.value=null;await load();notice.value='收纳盒已删除'})}
 watch([query,filter],search)
 onMounted(()=>run(load))
 </script>
@@ -46,7 +49,7 @@ onMounted(()=>run(load))
  <form v-if="moving" @submit.prevent="move"><h3>转移 {{moving.name}}</h3><select v-model="destination" required><option :value="null" disabled>目标收纳盒</option><option v-for="l in locations.filter(x=>x.id!==moving?.location_id)" :key="l.id" :value="l.id">{{l.code}} {{l.name}}</option></select><button :disabled="busy||destination===null">确认全部转移</button><button type="button" @click="moving=null">取消</button></form>
  </section>
  <aside><section><h2>快速录入</h2><form @submit.prevent="addItems"><label>放在哪里</label><select v-model="target" required><option :value="null" disabled>先创建收纳盒</option><option v-for="l in locations" :key="l.id" :value="l.id">{{l.code}} {{l.name}}</option></select><label>物品名称（每行一个）</label><textarea v-model="names" rows="5" placeholder="HPM5361&#10;STM32H723 开发板&#10;ICM42688 模块" required></textarea><button :disabled="busy||!target||!names.trim()">录入库存</button></form></section>
- <section><h2>收纳盒</h2><form @submit.prevent="addBox"><input v-model="code" placeholder="编号，例如 A01" required><input v-model="boxName" placeholder="名称，例如 MCU 开发板"><button :disabled="busy||!code.trim()">创建收纳盒</button></form><div class="boxes"><button v-for="l in locations" :key="l.id" @click="filter=String(l.id);target=l.id">{{l.code}} {{l.name}}</button></div></section></aside>
+ <section><h2>收纳盒</h2><form @submit.prevent="addBox"><input v-model="code" placeholder="编号，例如 A01" required><input v-model="boxName" placeholder="名称，例如 MCU 开发板"><button :disabled="busy||!code.trim()">创建收纳盒</button></form><div v-for="l in locations" :key="l.id" class="boxes"><button @click="filter=String(l.id);target=l.id">{{l.code}} {{l.name}}</button><button @click="boxEdit={...l}">编辑</button></div><form v-if="boxEdit" @submit.prevent="saveBox"><h3>编辑收纳盒</h3><input v-model="boxEdit.code" required><input v-model="boxEdit.name"><textarea v-model="boxEdit.notes" placeholder="备注"></textarea><select v-model="boxEdit.parent_id"><option :value="null">无上级</option><option v-for="l in locations.filter(x=>x.id!==boxEdit?.id)" :key="l.id" :value="l.id">{{l.code}}</option></select><button :disabled="busy">保存</button><button type="button" :disabled="busy" @click="deleteBox">删除空盒</button><button type="button" @click="boxEdit=null">取消</button></form></section></aside>
  </div>
 </main>
 </template>
