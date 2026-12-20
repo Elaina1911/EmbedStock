@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ref,onMounted,onUnmounted,watch,computed,nextTick} from 'vue'
-import {Boxes,Package,Search,Plus,Pencil,ArrowRightLeft,Moon,Sun,X,MapPin} from 'lucide-vue-next'
+import {Boxes,Package,Search,Plus,Pencil,ArrowRightLeft,Moon,Sun,X,MapPin,Download} from 'lucide-vue-next'
 const panel=ref(''),page=ref('items'),category=ref(''),dark=ref(localStorage.getItem('theme')==='dark')
 const searchInput=ref<HTMLInputElement|null>(null)
 const drawer=ref<HTMLElement|null>(null)
@@ -68,7 +68,7 @@ onUnmounted(()=>window.removeEventListener('keydown',keydown))
 <button class="nav" @click="browse();$nextTick(()=>searchInput?.focus())"><Search :size="16"/>快速搜索 <kbd>Ctrl K</kbd></button>
 <div class="nav-label">工作空间</div><button class="nav" :class="{active:page==='items'&&!filter}" @click="browse()"><Package :size="17"/>全部物品</button><button class="nav" :class="{active:page==='boxes'}" @click="page='boxes'"><Boxes :size="17"/>收纳位置</button><button class="nav" @click="panel='add'"><Plus :size="17"/>快速录入</button>
 <div class="nav-label">收纳盒 <button class="icon" aria-label="创建收纳盒" @click="panel='box'"><Plus :size="16"/></button></div><div class="box-nav"><button v-for="l in locations" :key="l.id" class="nav" :class="{active:page==='items'&&filter===String(l.id)}" @click="browse(String(l.id))"><MapPin :size="15"/>{{l.code}} {{l.name}}</button></div>
-<button class="nav theme" @click="toggleTheme"><Sun v-if="dark" :size="17"/><Moon v-else :size="17"/>{{dark?'浅色模式':'深色模式'}}</button></aside>
+<a class="nav backup-link" href="/api/backup"><Download :size="17"/>备份数据库</a><button class="nav theme" @click="toggleTheme"><Sun v-if="dark" :size="17"/><Moon v-else :size="17"/>{{dark?'浅色模式':'深色模式'}}</button></aside>
 <main><header>工作空间 / {{page==='boxes'?'收纳位置':'全部物品'}}</header><div class="content"><div class="heading"><div><h1>{{page==='boxes'?'收纳位置':'全部物品'}}</h1><p>快速查找、定位和复用已有器件</p></div><button class="primary" @click="panel=page==='boxes'?'box':'add'"><Plus :size="17"/>{{page==='boxes'?'创建收纳盒':'添加物品'}}</button></div>
 <p v-if="error" role="alert" class="error">{{error}}</p><p v-if="notice" role="status" class="feedback">{{notice}}</p>
 <div v-if="page==='items'"><div class="toolbar"><div class="search"><Search :size="17"/><input ref="searchInput" v-model="query" placeholder="搜索名称、型号、标签或位置"></div><select v-model="category"><option value="">全部分类</option><option v-for="c in categories" :key="c">{{c}}</option></select><select v-model="filter"><option value="">全部位置</option><option v-for="l in locations" :key="l.id" :value="String(l.id)">{{l.code}} {{l.name}}</option></select></div>
