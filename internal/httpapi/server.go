@@ -1,0 +1,80 @@
+package httpapi
+
+import (
+ "database/sql"
+ "encoding/json"
+ "io"
+ "net/http"
+ "strings"
+ "github.com/Elaina1911/EmbedStock/internal/store"
+)
+
+func reply(w http.ResponseWriter, v any) {
+ w.Header().Set("Content-Type","application/json; charset=utf-8")
+ json.NewEncoder(w).Encode(v)
+}
+func fail(w http.ResponseWriter,status int,msg string) {
+ w.Header().Set("Content-Type","application/json; charset=utf-8")
+ w.WriteHeader(status)
+ json.NewEncoder(w).Encode(map[string]string{"error":msg})
+}
+func decode(w http.ResponseWriter,r *http.Request,v any) bool {
+ if strings.Split(r.Header.Get("Content-Type"),";")[0]!="application/json" {fail(w,415,"JSON required");return false}
+ d:=json.NewDecoder(http.MaxBytesReader(w,r.Body,1<<20))
+ d.DisallowUnknownFields()
+ if d.Decode(v)!=nil || d.Decode(new(any))!=io.EOF {fail(w,400,"invalid JSON");return false}
+ return true
+}
+func New(db *sql.DB) http.Handler {
+ m:=http.NewServeMux()
+ m.HandleFunc("GET /api/locations",func(w http.ResponseWriter,r *http.Request){
+  rows,e:=db.QueryContext(r.Context(),"SELECT id,code,name,parent_id,notes FROM locations ORDER BY code")
+  if e!=nil {fail(w,500,"query failed");return};defer rows.Close()
+  out:=[]map[string]any{}
+  for rows.Next(){var id int64;var code,name,notes string;var parent *int64
+   if rows.Scan(&id,&code,&name,&parent,&notes)!=nil {fail(w,500,"query failed");return}
+   out=append(out,map[string]any{"id":id,"code":code,"name":name,"parent_id":parent,"notes":notes})
+  }
+  if rows.Err()!=nil {fail(w,500,"query failed");return};reply(w,out)
+ })
+ m.HandleFunc("POST /api/locations",func(w http.ResponseWriter,r *http.Request){
+  var p struct{Code string;Name string;ParentID *int64 `json:"parent_id"`;Notes string}
+  if !decode(w,r,&p){return};p.Code=strings.TrimSpace(p.Code)
+  if p.Code=="" {fail(w,400,"code required");return}
+  res,e:=db.ExecContext(r.Context(),"INSERT INTO locations(code,name,parent_id,notes) VALUES(?,?,?,?)",p.Code,p.Name,p.ParentID,p.Notes)
+  if e!=nil {fail(w,409,"location could not be created");return}
+  id,e:=res.LastInsertId();if e!=nil {fail(w,500,"insert failed");return};reply(w,map[string]int64{"id":id})
+ })
+ m.HandleFunc("POST /api/batch",func(w http.ResponseWriter,r *http.Request){
+  var p struct{LocationID int64 `json:"location_id"`;Names []string}
+  if !decode(w,r,&p){return}
+  if p.LocationID<=0||len(p.Names)==0||len(p.Names)>1000 {fail(w,400,"invalid batch");return}
+  n,e:=store.BatchAdd(r.Context(),db,p.LocationID,p.Names)
+  if e!=nil {fail(w,409,"batch failed");return};reply(w,map[string]int{"count":n})
+ })
+ m.HandleFunc("GET /api/search",func(w http.ResponseWriter,r *http.Request){
+  q:=strings.TrimSpace(r.URL.Query().Get("q"))
+  loc:=r.URL.Query().Get("location")
+  rows,e:=db.QueryContext(r.Context(),`SELECT i.id,i.name,i.model,i.category,i.tags,i.specs,i.notes,i.unit,s.location_id,l.code,s.quantity,s.mode
+  FROM items i JOIN stock s ON s.item_id=i.id JOIN locations l ON l.id=s.location_id
+  WHERE instr(lower(i.name||' '||i.model||' '||i.category||' '||i.tags||' '||i.specs||' '||i.notes||' '||l.code||' '||l.name),lower(?))>0
+  AND (?='' OR CAST(l.id AS TEXT)=?) ORDER BY i.name,i.id,l.code`,q,loc,loc)
+  if e!=nil {fail(w,500,"query failed");return};defer rows.Close()
+  out:=[]map[string]any{}
+  for rows.Next(){var id,lid int64;var name,model,category,tags,specs,notes,unit,code,mode string;var qty *int64
+   if rows.Scan(&id,&name,&model,&category,&tags,&specs,&notes,&unit,&lid,&code,&qty,&mode)!=nil {fail(w,500,"query failed");return}
+   out=append(out,map[string]any{"id":id,"name":name,"model":model,"category":category,"tags":tags,"specs":specs,"notes":notes,"unit":unit,"location_id":lid,"code":code,"quantity":qty,"mode":mode})
+  }
+  if rows.Err()!=nil {fail(w,500,"query failed");return};reply(w,out)
+ })
+ m.HandleFunc("POST /api/move",func(w http.ResponseWriter,r *http.Request){
+  var p struct{ItemID int64 `json:"item_id"`;From int64;To int64;Amount *int64}
+  if !decode(w,r,&p){return}
+  if e:=store.Move(r.Context(),db,p.ItemID,p.From,p.To,p.Amount);e!=nil {fail(w,409,"move failed");return}
+  reply(w,map[string]bool{"ok":true})
+ })
+ editRoutes(m,db)
+ backupRoutes(m,db)
+ aiRoutes(m,db)
+ return m
+}
