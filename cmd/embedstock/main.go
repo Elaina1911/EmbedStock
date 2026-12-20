@@ -8,6 +8,7 @@ import (
  "net/http"
  "net"
  "net/url"
+ "crypto/subtle"
  "strings"
  "os"
  "path/filepath"
@@ -22,7 +23,10 @@ var assets embed.FS
 func main(){
  dir:=flag.String("data","", "inventory data directory")
  port:=flag.String("port","8080","local HTTP port")
+ bind:=flag.String("bind","127.0.0.1","listen address; LAN requires EMBEDSTOCK_PASSWORD")
  flag.Parse()
+ password:=os.Getenv("EMBEDSTOCK_PASSWORD")
+ if *bind!="127.0.0.1" && len(password)<12 {log.Fatal("LAN mode requires EMBEDSTOCK_PASSWORD of at least 12 characters")}
  if *dir=="" {
   base,e:=os.UserConfigDir();if e!=nil {log.Fatal(e)}
   *dir=filepath.Join(base,"EmbedStock")
@@ -34,17 +38,18 @@ func main(){
  mux:=http.NewServeMux()
  mux.Handle("/api/",httpapi.New(db))
  mux.Handle("/",http.FileServer(http.FS(web)))
- srv:=&http.Server{Addr:"127.0.0.1:"+*port,Handler:localOnly(mux),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
+ srv:=&http.Server{Addr:net.JoinHostPort(*bind,*port),Handler:accessHandler(mux,*bind,password),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
  log.Printf("EmbedStock: http://%s",srv.Addr)
  log.Fatal(srv.ListenAndServe())
 }
 
-func localOnly(next http.Handler) http.Handler {
+func localOnly(next http.Handler) http.Handler {return accessHandler(next,"127.0.0.1","")}
+func accessHandler(next http.Handler,bind,password string) http.Handler {
  return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   host,_,err:=net.SplitHostPort(r.Host)
   if err!=nil{host=r.Host}
   ip:=net.ParseIP(strings.Trim(host,"[]"))
-  if !strings.EqualFold(host,"localhost")&&(ip==nil||!ip.IsLoopback()){
+  if bind=="127.0.0.1" && !strings.EqualFold(host,"localhost")&&(ip==nil||!ip.IsLoopback()){
    http.Error(w,"invalid host",http.StatusForbidden);return
   }
   if origin:=r.Header.Get("Origin");origin!=""{
@@ -55,6 +60,9 @@ func localOnly(next http.Handler) http.Handler {
   }
   if r.Header.Get("Sec-Fetch-Site")=="cross-site"{
    http.Error(w,"cross-site request",http.StatusForbidden);return
+  }
+  if bind!="127.0.0.1"{
+   user,pass,ok:=r.BasicAuth();if !ok||user!="embedstock"||subtle.ConstantTimeCompare([]byte(pass),[]byte(password))!=1{w.Header().Set("WWW-Authenticate",`Basic realm="EmbedStock"`);http.Error(w,"authentication required",401);return}
   }
   w.Header().Set("X-Content-Type-Options","nosniff")
   w.Header().Set("X-Frame-Options","DENY")
