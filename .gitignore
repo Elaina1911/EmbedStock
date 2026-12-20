@@ -1,0 +1,8 @@
+/frontend/node_modules/
+/frontend/test-results/
+/frontend/playwright-report/
+/cmd/embedstock/web/
+/dist/
+/data/
+*.db
+*.db-*

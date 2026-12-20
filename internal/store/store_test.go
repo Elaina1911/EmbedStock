@@ -11,9 +11,11 @@ func TestBatchAdd(t *testing.T) {
  db,err := Open(path)
  if err != nil { t.Fatal(err) }
  if _,err = db.Exec("INSERT INTO locations(id,code) VALUES(1,'B01')"); err != nil { t.Fatal(err) }
- n,err := BatchAdd(context.Background(),db,1,[]string{" HPM5361 ","","六轴 IMU"})
+ n,err := BatchAdd(context.Background(),db,1,[]string{" HPM5361 ","","六轴 IMU"},nil)
  if err != nil || n != 2 { t.Fatalf("batch: %d %v",n,err) }
- if _,err = BatchAdd(context.Background(),db,999,[]string{"invalid"}); err == nil { t.Fatal("expected foreign key failure") }
+ if _,err = BatchAdd(context.Background(),db,999,[]string{"invalid"},nil); err == nil { t.Fatal("expected foreign key failure") }
+ quantity:=int64(3)
+ if _,err = BatchAdd(context.Background(),db,1,[]string{"one","two"},&quantity); err != ErrInvalidBatch { t.Fatalf("expected rollback, got %v",err) }
  if err = db.Close(); err != nil { t.Fatal(err) }
  db,err = Open(path)
  if err != nil { t.Fatal(err) }

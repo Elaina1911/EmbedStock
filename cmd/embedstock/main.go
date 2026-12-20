@@ -14,7 +14,9 @@ import (
  "crypto/subtle"
  "strings"
  "os"
+ "os/exec"
  "path/filepath"
+ "runtime"
  "time"
  "github.com/Elaina1911/EmbedStock/internal/store"
  "github.com/Elaina1911/EmbedStock/internal/httpapi"
@@ -50,9 +52,20 @@ func main(){
  mux.Handle("/api/",httpapi.New(db))
  mux.Handle("/",http.FileServer(http.FS(web)))
  srv:=&http.Server{Addr:net.JoinHostPort(*bind,*port),Handler:accessHandler(mux,*bind,password),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
+ listener,e:=net.Listen("tcp",srv.Addr)
+ if e!=nil {log.Fatal(e)}
  log.Printf("Data directory: %s",*dir)
  log.Printf("EmbedStock: http://%s",srv.Addr)
- log.Fatal(srv.ListenAndServe())
+ // Double-click launch only. Never open a browser for a configured server
+ // or before we own the port (another process might be listening).
+ if runtime.GOOS=="windows" && len(os.Args)==1 {
+  go func(){
+   if err:=exec.Command("rundll32.exe","url.dll,FileProtocolHandler","http://"+srv.Addr).Run();err!=nil{
+    log.Printf("Open http://%s in your browser (%v)",srv.Addr,err)
+   }
+  }()
+ }
+ log.Fatal(srv.Serve(listener))
 }
 
 func localOnly(next http.Handler) http.Handler {return accessHandler(next,"127.0.0.1","")}
