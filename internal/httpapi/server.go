@@ -75,5 +75,6 @@ func New(db *sql.DB) http.Handler {
  })
  editRoutes(m,db)
  backupRoutes(m,db)
+ aiRoutes(m,db)
  return m
 }
