@@ -6,6 +6,9 @@ import (
  "io/fs"
  "log"
  "net/http"
+ "net"
+ "net/url"
+ "strings"
  "os"
  "path/filepath"
  "time"
@@ -31,7 +34,30 @@ func main(){
  mux:=http.NewServeMux()
  mux.Handle("/api/",httpapi.New(db))
  mux.Handle("/",http.FileServer(http.FS(web)))
- srv:=&http.Server{Addr:"127.0.0.1:"+*port,Handler:mux,ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
+ srv:=&http.Server{Addr:"127.0.0.1:"+*port,Handler:localOnly(mux),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
  log.Printf("EmbedStock: http://%s",srv.Addr)
  log.Fatal(srv.ListenAndServe())
+}
+
+func localOnly(next http.Handler) http.Handler {
+ return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  host,_,err:=net.SplitHostPort(r.Host)
+  if err!=nil{host=r.Host}
+  ip:=net.ParseIP(strings.Trim(host,"[]"))
+  if !strings.EqualFold(host,"localhost")&&(ip==nil||!ip.IsLoopback()){
+   http.Error(w,"invalid host",http.StatusForbidden);return
+  }
+  if origin:=r.Header.Get("Origin");origin!=""{
+   u,e:=url.Parse(origin)
+   if e!=nil||u.Scheme!="http"||!strings.EqualFold(u.Host,r.Host){
+    http.Error(w,"invalid origin",http.StatusForbidden);return
+   }
+  }
+  if r.Header.Get("Sec-Fetch-Site")=="cross-site"{
+   http.Error(w,"cross-site request",http.StatusForbidden);return
+  }
+  w.Header().Set("X-Content-Type-Options","nosniff")
+  w.Header().Set("X-Frame-Options","DENY")
+  next.ServeHTTP(w,r)
+ })
 }
