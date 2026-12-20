@@ -32,8 +32,14 @@ func main(){
  password:=os.Getenv("EMBEDSTOCK_PASSWORD")
  if *bind!="127.0.0.1" && len(password)<12 {log.Fatal("LAN mode requires EMBEDSTOCK_PASSWORD of at least 12 characters")}
  if *dir=="" {
-  base,e:=os.UserConfigDir();if e!=nil {log.Fatal(e)}
-  *dir=filepath.Join(base,"EmbedStock")
+  exe,e:=os.Executable();if e!=nil {log.Fatal(e)}
+  *dir=filepath.Join(filepath.Dir(exe),"data")
+  if _,e=os.Stat(filepath.Join(*dir,"inventory.db"));os.IsNotExist(e){
+   if base,err:=os.UserConfigDir();err==nil{
+    legacy:=filepath.Join(base,"EmbedStock","inventory.db")
+    if _,err=os.Stat(legacy);err==nil && *restore==""{log.Fatalf("Existing inventory at %s. Start with -restore %q to migrate, or -data to select the original directory.",legacy,legacy)}
+   }
+  }
  }
  if e:=os.MkdirAll(*dir,0700);e!=nil {log.Fatal(e)}
  if *restore!=""{if e:=restoreSnapshot(*restore,filepath.Join(*dir,"inventory.db"));e!=nil{log.Fatal(e)}}
@@ -44,6 +50,7 @@ func main(){
  mux.Handle("/api/",httpapi.New(db))
  mux.Handle("/",http.FileServer(http.FS(web)))
  srv:=&http.Server{Addr:net.JoinHostPort(*bind,*port),Handler:accessHandler(mux,*bind,password),ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:30*time.Second,IdleTimeout:60*time.Second}
+ log.Printf("Data directory: %s",*dir)
  log.Printf("EmbedStock: http://%s",srv.Addr)
  log.Fatal(srv.ListenAndServe())
 }
