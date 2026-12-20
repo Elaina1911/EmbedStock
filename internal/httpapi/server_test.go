@@ -29,4 +29,13 @@ func TestWorkflow(t *testing.T){
  if !strings.Contains(call("GET","/api/search?q=HPM","",200),"B01"){t.Fatal("move not visible")}
  call("POST","/api/batch",`{"location_id":999,"names":["invalid"]}`,409)
  call("POST","/api/locations",`{"code":"A01"}`,409)
+ call("POST","/api/batch",`{"location_id":1,"names":["  "]} `,400)
+ call("POST","/api/batch",`{"location_id":1,"names":["A","B"],"quantity":5}`,400)
+ call("POST","/api/batch",`{"location_id":1,"names":["A"],"quantity":0}`,400)
+ call("POST","/api/batch",`{"location_id":1,"names":["A"],"quantity":-1}`,400)
+ call("POST","/api/batch",`{"location_id":1,"names":["A"],"quantity":9007199254740992}`,400)
+ call("POST","/api/batch",`{"location_id":1,"names":[""," 电阻 "],"quantity":5}`,200)
+ var count, exact int
+ e=db.QueryRow("SELECT count(*),sum(mode='exact' AND quantity=5) FROM stock").Scan(&count,&exact)
+ if e!=nil||count!=3||exact!=1 {t.Fatalf("stock count=%d exact=%d err=%v",count,exact,e)}
 }

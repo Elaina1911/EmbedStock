@@ -1,85 +1,523 @@
 <script setup lang="ts">
-import {ref,onMounted,onUnmounted,watch,computed,nextTick} from 'vue'
-import {Boxes,Package,Search,Plus,Pencil,ArrowRightLeft,Moon,Sun,X,MapPin,Download} from 'lucide-vue-next'
-const panel=ref(''),page=ref('items'),category=ref(''),dark=ref(localStorage.getItem('theme')==='dark')
-const searchInput=ref<HTMLInputElement|null>(null)
-const drawer=ref<HTMLElement|null>(null)
-const sortKey=ref<'name'|'category'|'code'|'quantity'>('name'), descending=ref(false)
-let previousFocus:HTMLElement|null=null
-function sortBy(key:typeof sortKey.value){if(sortKey.value===key)descending.value=!descending.value;else{sortKey.value=key;descending.value=false}}
-function sortMark(key:typeof sortKey.value){return sortKey.value===key?(descending.value?' ↓':' ↑'):''}
-function toggleTheme(){dark.value=!dark.value;localStorage.setItem('theme',dark.value?'dark':'light')}
-function keydown(e:KeyboardEvent){if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();page.value='items';requestAnimationFrame(()=>searchInput.value?.focus())}if(e.key==='Escape')panel.value='';if(e.key==='Tab'&&panel.value&&drawer.value){const nodes=Array.from(drawer.value.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]')).filter(x=>x.getClientRects().length>0);const first=nodes[0],last=nodes[nodes.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}}}
-type Location={id:number;code:string;name:string;notes:string;parent_id:number|null}
-type Stock={id:number;name:string;model:string;code:string;location_id:number;quantity:number|null;mode:string;category:string;tags:string;specs:string;notes:string;unit:string}
-const locations=ref<Location[]>([]), rows=ref<Stock[]>([])
-const selected=ref<Set<string>>(new Set())
-const query=ref(''), filter=ref(''), code=ref(''), boxName=ref(''), names=ref(''), target=ref<number|null>(null)
-const error=ref(''), notice=ref(''), busy=ref(false)
-const moving=ref<Stock|null>(null), destination=ref<number|null>(null), moveAmount=ref<number|null>(null)
-const editing=ref<Stock|null>(null)
-const boxEdit=ref<Location|null>(null)
-const categories=computed(()=>[...new Set(rows.value.map(s=>s.category).filter(Boolean))].sort())
-const visible=computed(()=>rows.value.filter(s=>!category.value||s.category===category.value).sort((a,b)=>{
- const key=sortKey.value
- const result=key==='quantity'?(a.quantity??-1)-(b.quantity??-1):String(a[key]).localeCompare(String(b[key]),'zh-CN',{numeric:true})
- return descending.value?-result:result
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import {
+  ArrowRightLeft, Boxes, Box, CheckCircle2, ChevronRight, Download, MapPin,
+  Moon, Package, Pencil, Plus, QrCode, Search, Sparkles, Sun, X, ArrowUpDown,
+  ArrowDown, ArrowUp, FileSpreadsheet, Archive, Trash2, LoaderCircle
+} from 'lucide-vue-next'
+import BoxLabel from './BoxLabel.vue'
+
+type Location = {id:number; code:string; name:string; notes:string; parent_id:number|null}
+type Stock = {
+  id:number; name:string; model:string; code:string; location_id:number
+  quantity:number|null; mode:string; category:string; tags:string; specs:string; notes:string; unit:string
+}
+const panels = {add:'快速录入', box:'创建收纳盒', move:'库存转移', edit:'物品详情', boxEdit:'编辑收纳盒', qr:'二维码标签'}
+const panel = ref<keyof typeof panels | ''>('')
+const page = ref<'items'|'boxes'|'ai'>('items')
+const dark = ref(localStorage.getItem('theme') === 'dark')
+const searchInput = ref<HTMLInputElement|null>(null)
+const dialog = ref<HTMLDialogElement|null>(null)
+const locations = ref<Location[]>([])
+const rows = ref<Stock[]>([])
+const selected = ref(new Set<string>())
+const query = ref(''), category = ref('')
+const initial = new URLSearchParams(location.search).getAll('location')
+const filter = ref(initial.length ? (initial.length === 1 && initial[0] || 'invalid') : '')
+const current = computed(() => locations.value.find(l => String(l.id) === filter.value))
+const title = computed(() => page.value === 'boxes' ? '收纳位置' : page.value === 'ai' ? 'AI 协作'
+  : current.value ? boxTitle(current.value) : filter.value ? '位置不可用' : '全部物品')
+const ready = ref(false), busy = ref(false), searching = ref(false)
+const error = ref(''), notice = ref(''), searchError = ref('')
+const names = ref(''), target = ref<number|null>(null), count = ref<number|''>('')
+const entries = computed(() => names.value.split('\n').map(n => n.trim()).filter(Boolean))
+const moving = ref<Stock|null>(null), destination = ref<number|null>(null), moveAmount = ref<number|''>('')
+const editing = ref<Stock|null>(null)
+const box = ref<Location>({id:0,code:'',name:'',notes:'',parent_id:null})
+const continueAdding = ref(false)
+const sortOptions = {name:'物品名称',category:'分类',code:'存放位置',quantity:'数量'}
+const sortKey = ref<keyof typeof sortOptions>('name'), descending = ref(false)
+const collator = new Intl.Collator('zh-CN',{numeric:true})
+const categories = computed(() => [...new Set(rows.value.map(s => s.category).filter(Boolean))].sort())
+const visible = computed(() => rows.value.filter(s => !category.value || s.category === category.value).sort((a,b) => {
+  const key = sortKey.value
+  const result = key === 'quantity' ? (a.quantity ?? -1) - (b.quantity ?? -1) : collator.compare(a[key], b[key])
+  return descending.value ? -result : result
 }))
-watch(panel,async(value,old)=>{if(value){if(!old)previousFocus=document.activeElement as HTMLElement;await nextTick();drawer.value?.querySelector<HTMLElement>('input,textarea,select,button')?.focus()}else{await nextTick();previousFocus?.focus();previousFocus=null}})
-function rowKey(s:Stock){return s.id+':'+s.location_id}
-function toggleRow(s:Stock){const next=new Set(selected.value);const key=rowKey(s);if(next.has(key))next.delete(key);else next.add(key);selected.value=next}
-function toggleAll(){selected.value=selected.value.size===visible.value.length?new Set():new Set(visible.value.map(rowKey))}
-function exportSelected(){const list=visible.value.filter(s=>selected.value.has(rowKey(s)));const cell=(v:unknown)=>{let s=String(v??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'};const csv=[['名称','型号','分类','位置','数量','数量模式','单位'],...list.map(s=>[s.name,s.model,s.category,s.code,s.quantity,s.mode,s.unit])].map(row=>row.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='EmbedStock-selection.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-watch([query,filter,category],()=>{selected.value=new Set()})
-function browse(id=''){filter.value=id;category.value='';page.value='items'}
-const aiData=ref<unknown>(null), aiChanges=ref<{id:number;name:string;field:string;value:string}[]>([])
-const aiReady=ref(false)
-async function previewAI(e:Event){const file=(e.target as HTMLInputElement).files?.[0];aiReady.value=false;aiData.value=null;aiChanges.value=[];if(!file)return;await run(async()=>{const data=JSON.parse(await file.text());const result=await api('ai/import',data);aiData.value=data;aiChanges.value=result.changes;aiReady.value=true})}
-function applyAI(){return run(async()=>{if(!aiReady.value)return;const result=await api('ai/import?apply=1',aiData.value);aiReady.value=false;aiData.value=null;aiChanges.value=[];await search();notice.value='已补充 '+result.changes.length+' 个字段'})}
-let sequence=0
-async function api(path:string,body?:unknown,method='POST'){
- const r=await fetch('/api/'+path,body===undefined?{method:method==='POST'?'GET':method}:{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
- const data=await r.json()
- if(!r.ok)throw new Error(data.error||'请求失败')
- return data
+const byId = computed(() => new Map(locations.value.map(l => [l.id,l])))
+function boxTitle(l:Location) { return [l.code,l.name].filter(Boolean).join(' · ') }
+function ancestors(l:Location) {
+  const parents:Location[] = []
+  let parent = l.parent_id && byId.value.get(l.parent_id)
+  while (parent) {
+    parents.unshift(parent)
+    parent = parent.parent_id && byId.value.get(parent.parent_id)
+  }
+  return parents
 }
-async function search(){
- const current=++sequence
- try{const data=await api('search?'+new URLSearchParams({q:query.value,location:filter.value}));if(current===sequence)rows.value=data}
- catch(e){if(current===sequence)error.value=String(e)}
+const parents = computed(() => locations.value.filter(l => l.id !== box.value.id && !ancestors(l).some(p => p.id === box.value.id)))
+function sortBy(key:typeof sortKey.value) {
+  descending.value = sortKey.value === key && !descending.value
+  sortKey.value = key
 }
-async function load(){locations.value=await api('locations');if(target.value===null)target.value=locations.value[0]?.id??null;await search()}
-async function run(fn:()=>Promise<void>){
- if(busy.value)return
- busy.value=true;error.value='';notice.value=''
- try{await fn()}catch(e){error.value=String(e)}finally{busy.value=false}
+function toggleTheme() {
+  dark.value = !dark.value
+  localStorage.setItem('theme',dark.value ? 'dark' : 'light')
 }
-function addBox(){return run(async()=>{const result=await api('locations',{code:code.value,name:boxName.value});code.value='';boxName.value='';target.value=result.id;await load();panel.value='';notice.value='收纳盒已创建'})}
-function addItems(){return run(async()=>{const result=await api('batch',{location_id:target.value,names:names.value.split('\n')});names.value='';await search();panel.value='';notice.value='已录入 '+result.count+' 项'})}
-function move(){return run(async()=>{if(!moving.value)return;await api('move',{item_id:moving.value.id,from:moving.value.location_id,to:destination.value,amount:moveAmount.value===null||String(moveAmount.value)===''?null:moveAmount.value});moving.value=null;await search();panel.value='';notice.value='转移成功'})}
-function saveItem(){return run(async()=>{const s=editing.value;if(!s)return;await api('items/'+s.id,{name:s.name,model:s.model,category:s.category,tags:s.tags,specs:s.specs,notes:s.notes,unit:s.unit},'PUT');await search();notice.value='物品资料已保存'})}
-function saveQuantity(){return run(async()=>{const s=editing.value;if(!s)return;await api('stock',{item_id:s.id,location_id:s.location_id,mode:s.mode,quantity:s.mode==='presence'?null:s.quantity},'PUT');await search();notice.value='库存数量已保存'})}
-function removeStock(){const s=editing.value;if(!s||!window.confirm('确认移除此位置的库存？'))return;return run(async()=>{await api('stock/'+s.id+'/'+s.location_id,undefined,'DELETE');editing.value=null;await search();panel.value='';notice.value='库存已移除'})}
-function saveBox(){return run(async()=>{const b=boxEdit.value;if(!b)return;await api('locations/'+b.id,{code:b.code,name:b.name,notes:b.notes,parent_id:b.parent_id},'PUT');boxEdit.value=null;await load();panel.value='';notice.value='收纳盒已更新'})}
-function deleteBox(){const b=boxEdit.value;if(!b||!window.confirm('确认删除空收纳盒？'))return;return run(async()=>{await api('locations/'+b.id,undefined,'DELETE');if(target.value===b.id)target.value=null;if(filter.value===String(b.id))filter.value='';boxEdit.value=null;await load();panel.value='';notice.value='收纳盒已删除'})}
-watch([query,filter],search)
-onMounted(()=>{run(load);window.addEventListener('keydown',keydown)})
-onUnmounted(()=>window.removeEventListener('keydown',keydown))
+function focusSearch() {
+  if (panel.value) return
+  page.value = 'items'
+  nextTick(() => searchInput.value?.focus())
+}
+function keydown(e:KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    focusSearch()
+  }
+}
+function close() { panel.value = ''; error.value = '' }
+watch(panel, async value => {
+  error.value = ''
+  if (!value) { dialog.value?.close(); return }
+  notice.value = ''
+  await nextTick()
+  dialog.value?.showModal()
+  dialog.value?.querySelector<HTMLElement>('[data-focus]')?.focus()
+})
+function rowKey(s:Stock) { return s.id + ':' + s.location_id }
+function toggleAll() {
+  selected.value = selected.value.size === visible.value.length ? new Set() : new Set(visible.value.map(rowKey))
+}
+function exportSelected() {
+  const list = visible.value.filter(s => selected.value.has(rowKey(s)))
+  function cell(value:unknown) {
+    let s = String(value ?? '')
+    if (/^\s*[=+@\-]|^[\t\r\n]/.test(s)) s = "'" + s
+    return '"' + s.replaceAll('"','""') + '"'
+  }
+  const csv = [['名称','型号','分类','位置','数量','数量模式','单位'],
+    ...list.map(s => [s.name,s.model,s.category,s.code,s.quantity,s.mode,s.unit])]
+    .map(row => row.map(cell).join(',')).join('\r\n')
+  const url = URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'EmbedStock-selection.csv'
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url),1000)
+}
+function browse(id = '') {
+  page.value = 'items'
+  query.value = category.value = ''
+  filter.value = id
+  notice.value = ''
+}
+function createBox(add = false) {
+  continueAdding.value = add
+  box.value = {id:0,code:'',name:'',notes:'',parent_id:null}
+  panel.value = 'box'
+}
+function add() {
+  if (!locations.value.length) return createBox(true)
+  target.value = current.value?.id ?? target.value ?? locations.value[0].id
+  panel.value = 'add'
+}
+
+const messages:Record<string,string> = {
+  'location could not be created':'无法创建，请检查编号是否重复、上级位置是否存在。',
+  'code required':'请填写收纳盒编号。', 'name required':'请填写物品名称。',
+  'invalid batch':'请填写 1 至 1000 个物品名称，数量只能用于单个物品。',
+  'batch failed':'录入失败，请检查目标收纳盒是否仍然存在。',
+  'move failed':'转移失败，请检查可用数量、目标位置和两处的数量模式是否一致。',
+  'invalid quantity mode':'请输入正整数，或选择仅记录存在。',
+  'operation conflicts with existing data':'操作冲突，请检查编号、上级位置或现有库存。',
+  'not found':'记录已不存在，请刷新后重试。',
+  'invalid AI pack':'任务包版本或条数不正确。', 'duplicate or invalid ID':'任务包中有重复或无效的 ID。',
+  'item identity changed or missing':'物品名称或 ID 已变化，请重新导出任务包。',
+  'invalid JSON':'请检查数据格式和大小（最多 1 MB）。'
+}
+async function api(path:string, body?:unknown, method = body === undefined ? 'GET' : 'POST') {
+  const response = await fetch('/api/' + path, {method,
+    headers:body === undefined ? {} : {'Content-Type':'application/json'},body:JSON.stringify(body)})
+  if (response.status === 401) throw new Error('请刷新页面并重新登录。')
+  const data = await response.json()
+  if (!response.ok) throw new Error(messages[data.error] || data.error || '请求失败')
+  return data
+}
+function explain(e:unknown) {
+  if (e instanceof TypeError) return '连接失败，请检查 EmbedStock 是否正在运行，刷新确认数据后再操作。'
+  return e instanceof Error ? e.message : String(e)
+}
+async function run(fn:()=>Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  error.value = notice.value = ''
+  try { await fn() } catch(e) { error.value = explain(e) } finally { busy.value = false }
+}
+let sequence = 0
+async function search() {
+  const ticket = ++sequence
+  searchError.value = ''
+  if (!ready.value || (filter.value && !current.value)) {
+    rows.value = []
+    searching.value = false
+    return
+  }
+  searching.value = true
+  try {
+    const result = await api('search?' + new URLSearchParams({q:query.value,location:filter.value}))
+    if (ticket !== sequence) return
+    rows.value = result
+    selected.value.clear()
+    if (!categories.value.includes(category.value)) category.value = ''
+  } catch(e) {
+    if (ticket === sequence) { rows.value = []; searchError.value = explain(e) }
+  } finally {
+    if (ticket === sequence) searching.value = false
+  }
+}
+async function load() {
+  locations.value = await api('locations')
+  ready.value = true
+  await search()
+}
+watch(filter, value => {
+  const url = new URL(location.href)
+  if (value) url.searchParams.set('location',value)
+  else url.searchParams.delete('location')
+  history.replaceState(null,'',url)
+})
+watch([query,filter], () => {
+  category.value = ''
+  selected.value.clear()
+  search()
+})
+watch(category, () => selected.value.clear())
+function saveBox() {
+  return run(async () => {
+    const {id,code,name,parent_id,notes} = box.value
+    const body = {code:code.trim(),name:name.trim(),parent_id,notes}
+    const result = id ? await api('locations/'+id,body,'PUT') : await api('locations',body)
+    if (!id) target.value = result.id
+    close()
+    notice.value = id ? '收纳盒已更新' : '已创建 ' + body.code
+    await load()
+    if (!id && continueAdding.value) panel.value = 'add'
+  })
+}
+function deleteBox() {
+  const b = box.value
+  if (!confirm('确认删除空盒 ' + b.code + '？原二维码将失效。')) return
+  return run(async () => {
+    await api('locations/'+b.id,undefined,'DELETE')
+    if (target.value === b.id) target.value = null
+    if (filter.value === String(b.id)) filter.value = ''
+    close()
+    notice.value = '收纳盒已删除'
+    await load()
+  })
+}
+function addItems() {
+  return run(async () => {
+    const id = target.value
+    const result = await api('batch',{location_id:id,names:entries.value,quantity:count.value || null})
+    names.value = count.value = ''
+    close()
+    const refresh = !query.value && (!filter.value || filter.value === String(id))
+    browse(filter.value ? String(id) : '')
+    notice.value = '已录入 ' + result.count + ' 项到 ' + byId.value.get(id!)?.code
+    if (refresh) await search()
+  })
+}
+function move() {
+  return run(async () => {
+    const s = moving.value!
+    await api('move',{item_id:s.id,from:s.location_id,to:destination.value,amount:moveAmount.value || null})
+    close()
+    notice.value = s.name + ' 已转移到 ' + byId.value.get(destination.value!)?.code
+    await search()
+  })
+}
+function saveItem() {
+  return run(async () => {
+    const {id,name,model,category,tags,specs,notes,unit} = editing.value!
+    await api('items/'+id,{name,model,category,tags,specs,notes,unit},'PUT')
+    notice.value = '物品资料已保存'
+    await search()
+  })
+}
+function saveQuantity() {
+  return run(async () => {
+    const s = editing.value!
+    await api('stock',{item_id:s.id,location_id:s.location_id,mode:s.mode,quantity:s.mode === 'presence' ? null : s.quantity},'PUT')
+    notice.value = '库存数量已保存'
+    await search()
+  })
+}
+function removeStock() {
+  const s = editing.value!
+  if (!confirm('确认从 ' + s.code + ' 移除“' + s.name + '”的全部库存？其他位置不受影响。')) return
+  return run(async () => {
+    await api('stock/'+s.id+'/'+s.location_id,undefined,'DELETE')
+    close()
+    notice.value = '库存已移除'
+    await search()
+  })
+}
+const aiData = ref<unknown>(null), aiChanges = ref<{id:number;name:string;field:string;value:string}[]>([])
+async function previewAI(e:Event) {
+  const file = (e.target as HTMLInputElement).files?.[0]
+  aiData.value = null
+  aiChanges.value = []
+  if (!file) return
+  await run(async () => {
+    if (file.size > 1<<20) throw new Error('任务包超过 1 MB，请拆分后导入。')
+    const data = JSON.parse(await file.text())
+    const result = await api('ai/import',data)
+    aiData.value = data
+    aiChanges.value = result.changes
+  })
+}
+function applyAI() {
+  return run(async () => {
+    const result = await api('ai/import?apply=1',aiData.value)
+    aiData.value = null
+    aiChanges.value = []
+    notice.value = '已补充 ' + result.changes.length + ' 个字段'
+    await search()
+  })
+}
+onMounted(() => { run(load); window.addEventListener('keydown',keydown) })
+onUnmounted(() => window.removeEventListener('keydown',keydown))
 </script>
 <template>
 <div class="app" :class="{dark}">
-<aside class="sidebar"><div class="brand"><Boxes :size="24"/><div><strong>EmbedStock</strong><small>个人器件工作空间</small></div></div>
-<button class="nav" @click="browse();$nextTick(()=>searchInput?.focus())"><Search :size="16"/>快速搜索 <kbd>Ctrl K</kbd></button>
-<div class="nav-label">工作空间</div><button class="nav" :class="{active:page==='items'&&!filter}" @click="browse()"><Package :size="17"/>全部物品</button><button class="nav" :class="{active:page==='boxes'}" @click="page='boxes'"><Boxes :size="17"/>收纳位置</button><button class="nav" @click="panel='add'"><Plus :size="17"/>快速录入</button>
-<div class="nav-label">收纳盒 <button class="icon" aria-label="创建收纳盒" @click="panel='box'"><Plus :size="16"/></button></div><div class="box-nav"><button v-for="l in locations" :key="l.id" class="nav" :class="{active:page==='items'&&filter===String(l.id)}" @click="browse(String(l.id))"><MapPin :size="15"/>{{l.code}} {{l.name}}</button></div>
-<button class="nav" :class="{active:page==='ai'}" @click="page='ai'">AI 协作</button><a class="nav backup-link" href="/api/backup"><Download :size="17"/>备份数据库</a><button class="nav theme" @click="toggleTheme"><Sun v-if="dark" :size="17"/><Moon v-else :size="17"/>{{dark?'浅色模式':'深色模式'}}</button></aside>
-<main><header>工作空间 / {{page==='ai'?'AI 协作':page==='boxes'?'收纳位置':'全部物品'}}</header><div class="content"><div class="heading"><div><h1>{{page==='ai'?'AI 协作':page==='boxes'?'收纳位置':'全部物品'}}</h1><p>快速查找、定位和复用已有器件</p></div><button v-if="page!=='ai'" class="primary" @click="panel=page==='boxes'?'box':'add'"><Plus :size="17"/>{{page==='boxes'?'创建收纳盒':'添加物品'}}</button></div>
-<p v-if="error" role="alert" class="error">{{error}}</p><p v-if="notice" role="status" class="feedback">{{notice}}</p>
-<div v-if="page==='items'"><div class="toolbar"><div class="search"><Search :size="17"/><input ref="searchInput" v-model="query" placeholder="搜索名称、型号、标签或位置"></div><select v-model="category"><option value="">全部分类</option><option v-for="c in categories" :key="c">{{c}}</option></select><select v-model="filter"><option value="">全部位置</option><option v-for="l in locations" :key="l.id" :value="String(l.id)">{{l.code}} {{l.name}}</option></select></div>
-<div v-if="selected.size" class="selection"><span>已选 {{selected.size}} 项</span><button @click="exportSelected">导出所选 CSV</button><button @click="selected=new Set()">取消选择</button></div><div class="table-wrap"><table><thead><tr><th class="check-cell"><input type="checkbox" aria-label="全选" :checked="visible.length>0&&selected.size===visible.length" @change="toggleAll"></th><th><button class="sort" @click="sortBy('name')">物品名称{{sortMark('name')}}</button></th><th><button class="sort" @click="sortBy('category')">分类{{sortMark('category')}}</button></th><th><button class="sort" @click="sortBy('code')">存放位置{{sortMark('code')}}</button></th><th><button class="sort" @click="sortBy('quantity')">数量{{sortMark('quantity')}}</button></th><th>操作</th></tr></thead><tbody><tr v-for="s in visible" :key="s.id+':'+s.location_id"><td class="check-cell"><input type="checkbox" aria-label="选择物品" :checked="selected.has(rowKey(s))" @change="toggleRow(s)"></td><td><button class="item-name" @click="editing={...s};panel='edit'"><Package :size="17"/><span>{{s.name}}<small v-if="s.model">{{s.model}}</small></span></button></td><td>{{s.category||'—'}}</td><td><button class="location" @click="browse(String(s.location_id))"><MapPin :size="13"/>{{s.code}}</button></td><td>{{s.quantity===null?'有库存':(s.mode==='estimated'?'约 ':'')+s.quantity}} {{s.quantity===null?'':s.unit}}</td><td><div class="actions"><button class="icon" aria-label="编辑" title="编辑" @click="editing={...s};panel='edit'"><Pencil :size="16"/></button><button class="icon" aria-label="转移" title="转移" @click="moving=s;destination=null;moveAmount=null;panel='move'"><ArrowRightLeft :size="16"/></button></div></td></tr></tbody></table><div v-if="!visible.length" class="empty"><Package :size="32"/><strong>没有匹配的物品</strong><p>调整搜索条件，或者录入新的器件。</p><button @click="panel='add'">添加物品</button></div></div><footer>共 {{visible.length}} 条库存位置记录</footer></div>
-<div v-else-if="page==='ai'" class="ai-workspace"><article class="box-card"><h3>1. 导出 AI 任务包</h3><p>将 JSON 文件交给 AI，按照文件内说明补充器件资料。</p><a href="/api/ai/export">下载 JSON 任务包</a></article><article class="box-card"><h3>2. 导入处理结果</h3><p>仅填充空白字段，不修改库存和已有资料。</p><input type="file" accept=".json,application/json" :disabled="busy" @change="previewAI"></article><article v-if="aiReady" class="box-card"><h3>3. 确认 {{aiChanges.length}} 项字段补充</h3><table><thead><tr><th>物品</th><th>字段</th><th>新增内容</th></tr></thead><tbody><tr v-for="c in aiChanges" :key="c.id+':'+c.field"><td>{{c.name}}</td><td>{{c.field}}</td><td>{{c.value}}</td></tr></tbody></table><button :disabled="busy||!aiChanges.length" @click="applyAI">确认导入</button></article></div><div v-else class="box-grid"><article v-for="l in locations" :key="l.id" class="box-card"><Boxes :size="24"/><h3>{{l.code}}</h3><p>{{l.name||'未命名收纳盒'}}</p><small>{{l.notes}}</small><div class="actions"><button @click="browse(String(l.id))">查看物品</button><button class="icon" aria-label="编辑收纳盒" @click="boxEdit={...l};panel='boxEdit'"><Pencil :size="16"/></button></div></article></div></div></main>
-<div v-if="panel" class="overlay" @click.self="panel=''"><section ref="drawer" class="drawer" role="dialog" aria-modal="true" aria-label="库存操作"><div class="drawer-head"><h2>{{panel==='add'?'快速录入':panel==='box'?'创建收纳盒':panel==='move'?'库存转移':panel==='edit'?'物品详情':'编辑收纳盒'}}</h2><button class="icon" aria-label="关闭" @click="panel=''"><X :size="20"/></button></div><p v-if="error" class="error">{{error}}</p><div v-if="panel==='add'"><form @submit.prevent="addItems"><label>放在哪里</label><select v-model="target" required><option :value="null" disabled>先创建收纳盒</option><option v-for="l in locations" :key="l.id" :value="l.id">{{l.code}} {{l.name}}</option></select><label>物品名称（每行一个）</label><textarea v-model="names" rows="5" placeholder="HPM5361&#10;STM32H723 开发板&#10;ICM42688 模块" required></textarea><button :disabled="busy||!target||!names.trim()">录入库存</button></form><button class="link" @click="panel='box'">没有收纳盒？创建一个</button></div><div v-if="panel==='box'"><form @submit.prevent="addBox"><input v-model="code" placeholder="编号，例如 A01" required><input v-model="boxName" placeholder="名称，例如 MCU 开发板"><button :disabled="busy||!code.trim()">创建收纳盒</button></form></div><div v-if="editing && panel==='edit'" class="editor"><h3>编辑物品</h3><form @submit.prevent="saveItem"><label>名称</label><input v-model="editing.name" required><label>型号</label><input v-model="editing.model"><label>分类</label><input v-model="editing.category"><label>标签</label><input v-model="editing.tags"><label>规格</label><input v-model="editing.specs"><label>备注</label><textarea v-model="editing.notes"></textarea><label>单位</label><input v-model="editing.unit"><button :disabled="busy">保存物品资料</button></form><form @submit.prevent="saveQuantity"><label>数量模式</label><select v-model="editing.mode"><option value="presence">仅记录存在</option><option value="exact">精确数量</option><option value="estimated">估算数量</option></select><input v-if="editing.mode!=='presence'" v-model.number="editing.quantity" type="number" min="1" step="1" required><button :disabled="busy">保存数量</button><button type="button" :disabled="busy" @click="removeStock">移除此位置库存</button><button type="button" @click="panel=''">关闭</button></form></div>
- <form v-if="moving && panel==='move'" @submit.prevent="move"><h3>转移 {{moving.name}}</h3><select v-model="destination" required><option :value="null" disabled>目标收纳盒</option><option v-for="l in locations.filter(x=>x.id!==moving?.location_id)" :key="l.id" :value="l.id">{{l.code}} {{l.name}}</option></select><label v-if="moving.quantity!==null">转移数量（留空表示全部）</label><input v-if="moving.quantity!==null" v-model.number="moveAmount" type="number" min="1" :max="moving.quantity" step="1" placeholder="全部"><button :disabled="busy||destination===null">确认转移</button><button type="button" @click="panel=''">取消</button></form>
- <div v-if="panel==='boxEdit'"><form v-if="boxEdit" @submit.prevent="saveBox"><h3>编辑收纳盒</h3><input v-model="boxEdit.code" required><input v-model="boxEdit.name"><textarea v-model="boxEdit.notes" placeholder="备注"></textarea><select v-model="boxEdit.parent_id"><option :value="null">无上级</option><option v-for="l in locations.filter(x=>x.id!==boxEdit?.id)" :key="l.id" :value="l.id">{{l.code}}</option></select><button :disabled="busy">保存</button><button type="button" :disabled="busy" @click="deleteBox">删除空盒</button><button type="button" @click="boxEdit=null">取消</button></form></div></section></div>
-</div></template>
+  <aside>
+    <div class="brand"><span><Boxes :size="25"/></span>EmbedStock</div>
+    <nav>
+      <button :class="{active:page==='items'&&!filter}" @click="page='items';filter='';category=''"><Package/>全部物品</button>
+      <button :class="{active:page==='boxes'}" @click="page='boxes'"><Archive/>收纳位置</button>
+      <button :class="{active:page==='ai'}" @click="page='ai'"><Sparkles/>AI 协作</button>
+    </nav>
+    <div class="group">收纳盒 <button class="icon" aria-label="创建收纳盒" title="创建收纳盒" @click="createBox()"><Plus/></button></div>
+    <div class="boxes">
+      <button v-for="l in locations" :key="l.id" :class="{active:page==='items'&&current===l}" @click="browse(String(l.id))">
+        <Box/><span>{{l.code}} {{l.name}}</span>
+      </button>
+      <small v-if="ready&&!locations.length">创建后可在这里快速切换</small>
+    </div>
+    <div class="utilities">
+      <a href="/api/backup" aria-label="备份数据库" title="备份数据库"><Download/><span>备份数据库</span></a>
+      <button :aria-label="dark?'浅色模式':'深色模式'" :title="dark?'浅色模式':'深色模式'" @click="toggleTheme">
+        <Sun v-if="dark"/><Moon v-else/><span>{{dark?'浅色模式':'深色模式'}}</span>
+      </button>
+    </div>
+  </aside>
+  <main>
+    <header>
+      <span>工作空间</span><ChevronRight/><strong>{{title}}</strong>
+      <button @click="focusSearch"><Search/>快速搜索 <kbd>Ctrl K</kbd></button>
+    </header>
+    <div class="content">
+      <div v-if="!panel && (error||notice)" :key="error||notice" class="toast" :class="{error}" :role="error?'alert':'status'">
+        <CheckCircle2 v-if="!error"/>{{error||notice}}
+        <button class="icon" aria-label="关闭提示" @click="error=notice=''"><X/></button>
+      </div>
+      <div v-if="!ready" class="empty">
+        <LoaderCircle v-if="busy" class="spin"/><button v-else @click="run(load)">重新连接</button>
+      </div>
+      <section v-else :key="page" class="page">
+        <div class="heading">
+          <div>
+            <h1>{{title}}</h1>
+            <p v-if="page==='items' && current">
+              <span v-for="parent in ancestors(current)" :key="parent.id">{{boxTitle(parent)}} / </span>{{current.code}}
+              <span v-if="current.notes"> · {{current.notes}}</span>
+            </p>
+            <p v-else-if="page==='boxes'">{{locations.length}} 个收纳盒 · 按实际摆放位置组织器件</p>
+            <p v-else-if="page==='ai'">使用 JSON 任务包补充器件资料</p>
+            <p v-else-if="!filter">{{locations.length}} 个收纳盒 · {{visible.length}} 条库存记录</p>
+          </div>
+          <div class="actions" v-if="page==='items' && locations.length && (!filter||current)">
+            <button v-if="current" class="icon" title="二维码标签" aria-label="二维码标签" @click="box=current;panel='qr'"><QrCode/></button>
+            <button class="primary" @click="add"><Plus/>添加物品</button>
+          </div>
+          <button v-if="page==='boxes'" class="primary" @click="createBox()"><Plus/>创建收纳盒</button>
+        </div>
+        <div v-if="page==='items'&&filter&&!current" class="empty card">
+          <MapPin/><h2>找不到这个收纳盒</h2><p>请检查标签是否有效，或确认当前打开的是原库存数据库。</p>
+          <button @click="browse()">查看全部物品</button>
+        </div>
+        <div v-else-if="!locations.length && page!=='ai'" class="welcome card">
+          <div class="illustration" aria-hidden="true">
+            <div class="bin"><i></i><i></i><i></i><i></i></div>
+            <span><MapPin :size="24"/> A01</span>
+          </div>
+          <h2>从一个收纳盒开始</h2>
+          <p>给手边的抽屉或零件盒一个编号，再粘贴器件清单。<br>数量可以稍后补充。</p>
+          <button class="primary" @click="createBox(true)"><Plus/>创建并录入物品</button>
+        </div>
+        <template v-else-if="page==='items'">
+          <div class="toolbar">
+            <div class="search">
+              <Search/><input ref="searchInput" v-model="query" placeholder="搜索名称、型号、标签或位置" aria-label="搜索物品">
+              <button v-if="query" class="icon" aria-label="清空搜索" @click="query='';focusSearch()"><X/></button>
+            </div>
+            <select v-model="category" aria-label="分类"><option value="">全部分类</option><option v-for="c in categories" :key="c">{{c}}</option></select>
+            <select v-model="filter" aria-label="位置"><option value="">全部位置</option><option v-for="l in locations" :key="l.id" :value="String(l.id)">{{boxTitle(l)}}</option></select>
+          </div>
+          <div v-if="selected.size" class="selection">
+            已选 {{selected.size}} 项
+            <button @click="exportSelected"><FileSpreadsheet/>导出所选 CSV</button>
+            <button class="icon" aria-label="取消选择" @click="selected.clear()"><X/></button>
+          </div>
+          <div v-if="searchError" role="alert" class="error">{{searchError}} <button @click="search">重试</button></div>
+          <div v-else class="table-wrap card" :aria-busy="searching">
+            <table v-if="visible.length">
+              <thead><tr>
+                <th class="check"><input type="checkbox" aria-label="全选" :checked="selected.size===visible.length" :indeterminate="selected.size>0&&selected.size<visible.length" @change="toggleAll"></th>
+                <th v-for="(label,key) in sortOptions" :key="key">
+                  <button class="sort" @click="sortBy(key)">{{label}}
+                    <ArrowUpDown v-if="sortKey!==key"/><ArrowDown v-else-if="descending"/><ArrowUp v-else/>
+                  </button>
+                </th>
+                <th>操作</th>
+              </tr></thead>
+              <tbody><tr v-for="s in visible" :key="rowKey(s)">
+                <td class="check"><input v-model="selected" type="checkbox" aria-label="选择物品" :value="rowKey(s)"></td>
+                <td class="item"><button @click="editing={...s};panel='edit'">
+                  <span class="item-icon"><Package/></span>
+                  <span>{{s.name}}<small v-if="s.model">{{s.model}}</small></span>
+                </button></td>
+                <td class="category">{{s.category||'—'}}</td>
+                <td class="place"><button :title="byId.get(s.location_id)?.name" @click="browse(String(s.location_id))"><MapPin/>{{s.code}}</button></td>
+                <td class="quantity"><span v-if="s.quantity===null" class="present">有库存</span>
+                  <strong v-else>{{s.mode==='estimated'?'约 ':''}}{{s.quantity}} {{s.unit}}</strong>
+                </td>
+                <td class="tools"><div class="actions">
+                  <button class="icon" aria-label="编辑" title="编辑" @click="editing={...s};panel='edit'"><Pencil/></button>
+                  <button class="icon" aria-label="转移" title="转移" @click="moving=s;destination=null;moveAmount='';panel='move'"><ArrowRightLeft/></button>
+                </div></td>
+              </tr></tbody>
+            </table>
+            <div v-else class="empty">
+              <LoaderCircle v-if="searching" class="spin"/>
+              <template v-else-if="query||category">
+                <Search/><h2>没有匹配的物品</h2><button @click="browse()">清除全部筛选</button>
+              </template>
+              <template v-else>
+                <Package/><h2>{{current?'盒内还没有物品':'还没有库存记录'}}</h2>
+                <p>每行输入一个名称，一次可以录入多件物品。</p>
+                <button @click="add">快速录入</button>
+              </template>
+            </div>
+          </div>
+          <footer v-if="visible.length">共 {{visible.length}} 条库存位置记录</footer>
+        </template>
+        <div v-else-if="page==='boxes'" class="box-grid">
+          <article class="card" v-for="l in locations" :key="l.id">
+            <div class="actions"><span class="item-icon"><Box/></span>
+              <button class="icon" aria-label="二维码标签" title="二维码标签" @click="box=l;panel='qr'"><QrCode/></button>
+              <button class="icon" aria-label="编辑收纳盒" title="编辑收纳盒" @click="box={...l};panel='boxEdit'"><Pencil/></button>
+            </div>
+            <small v-if="l.parent_id">{{ancestors(l).map(p=>p.code).join(' / ')}}</small>
+            <h2>{{l.code}}</h2><p>{{l.name||'未命名收纳盒'}}</p><small>{{l.notes}}</small>
+            <button @click="browse(String(l.id))">查看物品 <ChevronRight/></button>
+          </article>
+        </div>
+        <div v-else class="ai">
+          <article class="card"><h2>1. 导出 AI 任务包</h2><p>包含物品名称、型号、备注等资料。发送给 AI 前，请先检查内容。</p>
+            <a class="button" href="/api/ai/export"><Download/>下载 JSON 任务包</a>
+          </article>
+          <article class="card"><h2>2. 导入处理结果</h2><p>仅填充空白字段，不修改库存和已有资料。</p>
+            <input type="file" accept=".json,application/json" :disabled="busy" @change="previewAI">
+          </article>
+          <article v-if="aiData" class="card"><h2>3. 确认 {{aiChanges.length}} 项字段补充</h2>
+            <table><thead><tr><th>物品</th><th>字段</th><th>新增内容</th></tr></thead>
+              <tbody><tr v-for="c in aiChanges" :key="c.id+':'+c.field"><td>{{c.name}}</td><td>{{c.field}}</td><td>{{c.value}}</td></tr></tbody>
+            </table>
+            <button class="primary" :disabled="busy||!aiChanges.length" @click="applyAI">确认导入</button>
+          </article>
+        </div>
+      </section>
+    </div>
+  </main>
+  <dialog ref="dialog" aria-labelledby="drawer-title" @cancel.prevent="!busy&&close()" @click.self="!busy&&close()">
+    <section v-if="panel" class="drawer" :key="panel">
+      <div class="drawer-head"><h2 id="drawer-title">{{panels[panel]}}</h2>
+        <button class="icon" aria-label="关闭" :disabled="busy" @click="close"><X/></button>
+      </div>
+      <div v-if="error||notice" :key="error||notice" class="toast" :class="{error}" :role="error?'alert':'status'">
+        <CheckCircle2 v-if="!error"/>{{error||notice}}
+      </div>
+      <BoxLabel v-if="panel==='qr'" :box="box"/>
+      <template v-if="panel==='add'">
+        <form @submit.prevent="addItems">
+          <label>放在哪里
+            <select v-model="target" required><option v-for="l in locations" :key="l.id" :value="l.id">{{boxTitle(l)}}</option></select>
+          </label>
+          <label>物品名称（每行一个）
+            <textarea v-model="names" data-focus rows="6" placeholder="HPM5361&#10;STM32H723 开发板&#10;ICM42688 模块" required></textarea>
+          </label>
+          <label v-if="entries.length<=1 || count!==''">精确数量（可选）
+            <input v-model.number="count" type="number" min="1" step="1" max="9007199254740991" placeholder="留空仅记录有库存">
+          </label>
+          <p v-if="entries.length>1000" class="error">一次最多录入 1000 项。</p>
+          <p v-else-if="entries.length>1 && count!==''" class="warning">批量录入前请清空数量，或保留一个物品名称。</p>
+          <p v-else>{{entries.length}} 项 · 每行创建一条新记录，同名物品也会分别保存。</p>
+          <button class="primary" :disabled="busy||!target||!entries.length||entries.length>1000||(entries.length>1&&count!=='')">录入库存</button>
+        </form>
+        <button class="link" @click="createBox(true)"><Plus/>新建收纳盒</button>
+      </template>
+      <form v-if="panel==='box'||panel==='boxEdit'" @submit.prevent="saveBox">
+        <label>收纳盒编号<input v-model="box.code" data-focus placeholder="编号，例如 A01" required></label>
+        <label>名称（可选）<input v-model="box.name" placeholder="名称，例如 MCU 开发板"></label>
+        <label v-if="parents.length">上级位置
+          <select v-model="box.parent_id"><option :value="null">无上级</option><option v-for="l in parents" :key="l.id" :value="l.id">{{boxTitle(l)}}</option></select>
+        </label>
+        <label v-if="panel==='boxEdit'">备注<textarea v-model="box.notes" placeholder="备注"></textarea></label>
+        <button class="primary" :disabled="busy||!box.code.trim()">{{panel==='boxEdit'?'保存':continueAdding?'创建并继续录入':'创建收纳盒'}}</button>
+        <button v-if="panel==='boxEdit'" class="danger" type="button" :disabled="busy" @click="deleteBox"><Trash2/>删除空盒</button>
+        <button type="button" :disabled="busy" @click="close">取消</button>
+      </form>
+      <template v-if="editing && panel==='edit'">
+        <form @submit.prevent="saveItem">
+          <label>名称<input data-focus v-model="editing.name" required></label>
+          <div class="pair">
+            <label>型号<input v-model="editing.model"></label><label>分类<input v-model="editing.category"></label>
+            <label>标签<input v-model="editing.tags"></label><label>单位<input v-model="editing.unit"></label>
+          </div>
+          <label>规格<input v-model="editing.specs"></label>
+          <label>备注<textarea v-model="editing.notes"></textarea></label>
+          <button :disabled="busy||!editing.name.trim()">保存物品资料</button>
+        </form>
+        <form @submit.prevent="saveQuantity">
+          <h3>{{editing.code}} 的库存</h3>
+          <label>数量模式<select v-model="editing.mode">
+            <option value="presence">仅记录存在</option><option value="exact">精确数量</option><option value="estimated">估算数量</option>
+          </select></label>
+          <input v-if="editing.mode!=='presence'" v-model.number="editing.quantity" aria-label="数量" type="number" min="1" max="9007199254740991" step="1" required>
+          <button class="primary" :disabled="busy">保存数量</button>
+          <button type="button" class="danger" :disabled="busy" @click="removeStock"><Trash2/>移除此位置库存</button>
+        </form>
+      </template>
+      <form v-if="moving && panel==='move'" @submit.prevent="move">
+        <h3>{{moving.name}}</h3>
+        <p>从 {{moving.code}} 转出 · {{moving.quantity===null?'仅记录存在，将整项转移':(moving.mode==='estimated'?'约 ':'')+moving.quantity+' '+moving.unit}}</p>
+        <template v-if="locations.length>1">
+          <label>转移到<select v-model="destination" data-focus required>
+            <option :value="null" disabled>目标收纳盒</option>
+            <option v-for="l in locations.filter(x=>x.id!==moving?.location_id)" :key="l.id" :value="l.id">{{l.code}} {{l.name}}</option>
+          </select></label>
+          <label v-if="moving.quantity!==null">转移数量（留空表示全部）
+            <input v-model.number="moveAmount" type="number" min="1" :max="moving.quantity" step="1" placeholder="全部">
+          </label>
+          <button class="primary" :disabled="busy||destination===null">确认转移</button>
+        </template>
+        <p v-else>请先在收纳位置中创建另一个收纳盒。</p>
+        <button type="button" :disabled="busy" @click="close">取消</button>
+      </form>
+    </section>
+  </dialog>
+</div>
+</template>
 <style src="./workspace.css"></style>

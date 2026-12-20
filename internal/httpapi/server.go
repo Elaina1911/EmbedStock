@@ -46,10 +46,11 @@ func New(db *sql.DB) http.Handler {
   id,e:=res.LastInsertId();if e!=nil {fail(w,500,"insert failed");return};reply(w,map[string]int64{"id":id})
  })
  m.HandleFunc("POST /api/batch",func(w http.ResponseWriter,r *http.Request){
-  var p struct{LocationID int64 `json:"location_id"`;Names []string}
+  var p struct{LocationID int64 `json:"location_id"`;Names []string;Quantity *int64}
   if !decode(w,r,&p){return}
   if p.LocationID<=0||len(p.Names)==0||len(p.Names)>1000 {fail(w,400,"invalid batch");return}
-  n,e:=store.BatchAdd(r.Context(),db,p.LocationID,p.Names)
+  n,e:=store.BatchAdd(r.Context(),db,p.LocationID,p.Names,p.Quantity)
+  if e==store.ErrInvalidBatch {fail(w,400,"invalid batch");return}
   if e!=nil {fail(w,409,"batch failed");return};reply(w,map[string]int{"count":n})
  })
  m.HandleFunc("GET /api/search",func(w http.ResponseWriter,r *http.Request){

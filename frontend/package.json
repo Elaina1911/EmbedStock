@@ -3,14 +3,19 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "typecheck": "vue-tsc --noEmit",
     "build": "vite build",
     "e2e": "playwright test"
   },
   "dependencies": {
+    "uqr": "0.1.2",
     "vue": "3.5.13",
     "lucide-vue-next": "0.468.0"
   },
   "devDependencies": {
+    "@types/node": "22.13.4",
+    "jsqr": "1.4.0",
+    "vue-tsc": "2.2.12",
     "vite": "6.0.11",
     "@vitejs/plugin-vue": "5.2.1",
     "typescript": "5.7.3",

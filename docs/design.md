@@ -25,3 +25,8 @@ Data directory configurable, outside source control. Windows x64 first, Linux am
 Resource endpoints for items, locations and stock, explicit transactional move and batch entry endpoints. Search returns locations and quantity modes with item results. UI: search home, location browser, quick entry, settings. Mobile-first entry, keyboard-friendly desktop search. No dashboard-first design.
 ## Acceptance
 Test multi-location stock, mixed quantities, atomic move, nested location cycles, deletion constraints, Chinese/model search, batch input, backup/restore, attachment validation and desktop/mobile layouts. Build and run on Windows; LAN access from phone is a separate real-device check.
+
+## Box workflow
+Windows starts the browser only on argument-free launch after binding the local port. The empty workspace leads directly from creating a box into quick entry. POST /api/batch accepts an optional positive safe integer quantity for exactly one nonblank name. Omitting it preserves presence mode. A mixed list with a single count is rejected atomically.
+
+Location labels encode /?location=<id> on a user-specified origin. PNG rendering is local. Never encode credentials. The browser remembers the origin after download. Invalid or deleted IDs show a missing-location message instead of falling back to unrelated stock. The active box takes precedence over the last quick-entry destination. Tests use a fresh disposable database and decode the downloaded image before navigating.
