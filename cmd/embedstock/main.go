@@ -1,6 +1,7 @@
 package main
 
 import (
+ "context"
  "flag"
  "database/sql"
  "fmt"
@@ -14,12 +15,17 @@ import (
  "os/exec"
  "path/filepath"
  "runtime"
+ "time"
  "github.com/Elaina1911/EmbedStock/internal/store"
  "github.com/Elaina1911/EmbedStock/internal/httpapi"
 )
 
 //go:embed web/*
 var assets embed.FS
+
+// Log output has somewhere to go: a terminal, a redirect or, on Windows, a
+// windowless launch whose log file is set up in serve.
+var consoleAttached = attachConsole()
 
 func main(){
  dir:=flag.String("data","", "inventory data directory")
@@ -33,7 +39,8 @@ func main(){
  if err:=serve(*dir,*port,*restore,*lan,confirm);err!=nil{
   if err==errCancelled{return}
   log.Print(err)
-  if confirm!=nil {showStartupError(err)}
+  // Without a console the message would be lost, so always show it.
+  if confirm!=nil || !consoleAttached {showStartupError(err)}
   os.Exit(1)
  }
 }
@@ -52,6 +59,9 @@ func serve(dir,port,restore string,lan bool,confirm confirmMigration)error{
   if base,err:=os.UserConfigDir();err==nil {legacy=filepath.Join(base,"EmbedStock","inventory.db")}
  }
  if e=prepareData(dir,restore,legacy,confirm);e!=nil{return e}
+ if !consoleAttached {
+  if f,err:=os.OpenFile(filepath.Join(dir,"embedstock.log"),os.O_CREATE|os.O_WRONLY|os.O_APPEND,0600);err==nil {log.SetOutput(f)}
+ }
  db,e:=store.Open(filepath.Join(dir,"inventory.db"));if e!=nil {return fmt.Errorf("无法打开库存目录 %s：%w",dir,e)}
  defer db.Close()
  web,e:=fs.Sub(assets,"web");if e!=nil {return e}
@@ -61,8 +71,17 @@ func serve(dir,port,restore string,lan bool,confirm confirmMigration)error{
  access,e:=openPhoneAccess(dir,port,app,lanAddresses);if e!=nil {return e}
  if lan {if e=access.set(true);e!=nil {return e}}
  go access.watch()
+ // Quitting exists only on the loopback listener: phones cannot stop the
+ // program, and the request must not arrive from another website.
+ quit:=make(chan struct{},1)
  local:=http.NewServeMux()
  local.Handle("/api/access",access)
+ local.HandleFunc("/api/quit",func(w http.ResponseWriter,r *http.Request){
+  if r.Method!=http.MethodPost {w.Header().Set("Allow","POST");http.Error(w,"method not allowed",http.StatusMethodNotAllowed);return}
+  w.Header().Set("Content-Type","application/json; charset=utf-8")
+  w.Write([]byte(`{"ok":true}`))
+  select {case quit<-struct{}{}:default:}
+ })
  local.Handle("/",app)
  log.Printf("Data directory: %s",dir)
  log.Printf("EmbedStock: http://%s",addr)
@@ -82,7 +101,18 @@ func serve(dir,port,restore string,lan bool,confirm confirmMigration)error{
    }
   }()
  }
- return newServer(localOnly(local)).Serve(listener)
+ srv:=newServer(localOnly(local))
+ stopped:=make(chan error,1)
+ go func(){stopped<-srv.Serve(listener)}()
+ select {
+ case err:=<-stopped:
+  return err
+ case <-quit:
+  ctx,cancel:=context.WithTimeout(context.Background(),3*time.Second)
+  defer cancel()
+  srv.Shutdown(ctx)
+  return nil
+ }
 }
 
 func restoreSnapshot(source,dest string) error{

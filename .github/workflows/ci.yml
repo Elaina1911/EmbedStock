@@ -28,7 +28,12 @@ jobs:
       - run: go mod tidy
       - run: go vet ./...
       - run: go test -race ./...
-      - run: go build -o dist/ ./cmd/embedstock
+      - name: Build
+        if: runner.os != 'Windows'
+        run: go build -o dist/ ./cmd/embedstock
+      - name: Build without console window
+        if: runner.os == 'Windows'
+        run: go build -ldflags "-H=windowsgui" -o dist/ ./cmd/embedstock
       - name: Include guide
         if: runner.os == 'Windows'
         shell: pwsh

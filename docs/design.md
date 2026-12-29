@@ -40,6 +40,9 @@ POST /api/batch can include a base64 photo with one nonblank name. The photo and
 
 Schema v2 adds item_photos in a transaction. Bounded BLOBs keep the existing single-file snapshot and prevent file/database divergence. Restore accepts v1 and v2, then startup migrates v1. Use a pre-upgrade backup for rollback. Each thousand covers can add roughly 0.75 GiB including previews. Leave free space for the snapshot and prefer local downloads for large inventories.
 
+## Windows launch
+Windows builds use the GUI subsystem so a double-click creates no console window. Log output has somewhere to go: redirected output is kept, and a terminal launch attaches to its terminal so logs and Ctrl+C work. A windowless launch writes logs to data/embedstock.log, which is outside backups. Without a console, startup errors always show a MessageBox. Quitting from the page sends POST /api/quit to the loopback listener only, which shuts the HTTP server down gracefully; phones cannot stop the program.
+
 ## Phone access
 One process serves the desktop and phones. The loopback listener never changes and needs no login. It is also the single-instance lock. Phone access is off by default and is switched on from the desktop UI or with -lan. While on, the server also listens on every RFC1918 IPv4 address of the computer, checked again every 5 seconds so it follows DHCP and Wi-Fi changes. Those listeners have their own handler, so trust comes from the accepting socket and not from request headers. It requires a private IPv4 peer, a private IPv4 literal as Host, a same-origin request and the pairing cookie. /api/access exists only on the loopback handler: phones cannot manage access.
 

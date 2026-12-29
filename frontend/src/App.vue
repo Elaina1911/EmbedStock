@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   ArrowRightLeft, Boxes, Box, CheckCircle2, ChevronRight, Download, MapPin,
   Moon, Package, Pencil, Plus, QrCode, Search, Sparkles, Sun, X, ArrowUpDown,
-  ArrowDown, ArrowUp, FileSpreadsheet, Archive, Trash2, LoaderCircle, Smartphone
+  ArrowDown, ArrowUp, FileSpreadsheet, Archive, Trash2, LoaderCircle, Smartphone, Power
 } from 'lucide-vue-next'
 import BoxLabel from './BoxLabel.vue'
 import PhotoPicker from './PhotoPicker.vue'
@@ -35,6 +35,13 @@ const error = ref(''), notice = ref(''), searchError = ref('')
 // has no such endpoint for other devices, which leaves this null there.
 const phone = ref<{enabled:boolean; links:string[]}|null>(null)
 const lanOrigins = computed(() => (phone.value?.links || []).map(link => new URL(link).origin))
+// Without a console window there is no Ctrl+C, so quitting moves into the UI.
+const exited = ref(false)
+async function quitApp() {
+  if (!confirm('确认退出 EmbedStock？退出后手机将暂时无法访问，需要重新双击程序启动。')) return
+  try { await fetch('/api/quit',{method:'POST'}) } catch { /* the server is already gone */ }
+  exited.value = true
+}
 const names = ref(''), target = ref<number|null>(null), count = ref<number|''>('')
 const entries = computed(() => names.value.split('\n').map(n => n.trim()).filter(Boolean))
 const moving = ref<Stock|null>(null), destination = ref<number|null>(null), moveAmount = ref<number|''>('')
@@ -332,8 +339,8 @@ onMounted(() => { run(load); window.addEventListener('keydown',keydown) })
 onUnmounted(() => window.removeEventListener('keydown',keydown))
 </script>
 <template>
-<div class="app" :class="{dark}">
-  <aside>
+<div class="app" :class="{dark,exited}">
+  <aside v-if="!exited">
     <div class="brand"><span><Boxes :size="25"/></span>EmbedStock</div>
     <nav>
       <button :class="{active:page==='items'&&!filter}" @click="page='items';filter='';category=''"><Package/>全部物品</button>
@@ -355,14 +362,20 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
       <button :aria-label="dark?'浅色模式':'深色模式'" :title="dark?'浅色模式':'深色模式'" @click="toggleTheme">
         <Sun v-if="dark"/><Moon v-else/><span>{{dark?'浅色模式':'深色模式'}}</span>
       </button>
+      <button v-if="phone" aria-label="退出程序" title="退出程序" @click="quitApp"><Power/><span>退出程序</span></button>
     </div>
   </aside>
   <main>
-    <header>
+    <header v-if="!exited">
       <span>工作空间</span><ChevronRight/><strong>{{title}}</strong>
       <button @click="focusSearch"><Search/>快速搜索 <kbd>Ctrl K</kbd></button>
     </header>
     <div class="content">
+      <div v-if="exited" class="empty card exit-card">
+        <Power/><h2>EmbedStock 已退出</h2>
+        <p>可以关闭此页面。再次使用时双击 embedstock.exe。</p>
+      </div>
+      <template v-else>
       <div v-if="!panel && (error||notice)" :key="error||notice" class="toast" :class="{error}" :role="error?'alert':'status'">
         <CheckCircle2 v-if="!error"/>{{error||notice}}
         <button class="icon" aria-label="关闭提示" @click="error=notice=''"><X/></button>
@@ -485,6 +498,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           </article>
         </div>
       </section>
+      </template>
     </div>
   </main>
   <dialog ref="dialog" aria-labelledby="drawer-title" @cancel.prevent="!busy&&!processing&&close()" @click.self="!busy&&!processing&&close()">
