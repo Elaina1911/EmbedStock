@@ -71,7 +71,16 @@ tr:last-child td { border:0 }
 tbody tr { transition:background .14s }
 tbody tr:hover { background:var(--bg) }
 .check { width:36px; padding-left:20px; padding-right:0 }
-.tools { width:94px }
+.tools { width:184px }
+.tools .quick { padding:6px 9px; color:var(--accent); background:var(--hover); font-size:13px; border:0; border-radius:7px }
+.tools .quick:hover { background:var(--accent); color:var(--surface) }
+.item .summary { color:var(--accent) }
+.suggestions,.retired { display:grid; gap:8px }
+.suggestions { max-height:200px; overflow:auto }
+.suggestions button { justify-content:space-between; text-align:left; white-space:normal; overflow-wrap:anywhere }
+.suggestions b { color:var(--accent); flex:none }
+.retired { margin-top:24px }
+.result { color:var(--green); background:var(--mint); padding:12px; border-radius:10px }
 .sort { padding:0; font-size:inherit; gap:5px }
 .sort svg { width:13px; height:13px }
 .item { width:35%; max-width:390px }
@@ -156,7 +165,7 @@ form+form { margin-top:24px; padding-top:22px; border-top:1px solid var(--line) 
   .search input,.drawer :is(input,textarea,select) { font-size:16px }
   .table-wrap { background:transparent; border:0; border-radius:0; box-shadow:none }
   .table-wrap :is(table,tbody) { display:block }
-  .table-wrap tr { display:grid; grid-template-columns:minmax(0,1fr) auto auto; grid-template-areas:"item item check" "place qty tools"; gap:12px 10px; align-items:center; background:var(--surface); border-radius:14px; border:1px solid var(--line); padding:14px; margin-bottom:10px }
+  .table-wrap tr { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"item check" "place qty" "tools tools"; gap:12px 10px; align-items:center; background:var(--surface); border-radius:14px; border:1px solid var(--line); padding:14px; margin-bottom:10px }
   .table-wrap td { width:auto; padding:0; border:0; max-width:100%; min-width:0 }
   .check { grid-area:check; text-align:right }
   .item { grid-area:item }
@@ -164,6 +173,8 @@ form+form { margin-top:24px; padding-top:22px; border-top:1px solid var(--line) 
   .quantity { grid-area:qty; max-width:30vw!important }
   .tools { grid-area:tools }
   .tools button { padding:10px }
+  .tools .quick { flex:1; padding:10px }
+  .check { justify-self:end }
   .drawer { padding:20px }
   .ai td,.ai th { padding:8px 4px }
 }

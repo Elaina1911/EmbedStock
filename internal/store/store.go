@@ -53,7 +53,7 @@ var ErrInvalidBatch = errors.New("expected nonblank names and an optional count 
 func BatchAdd(ctx context.Context, db *sql.DB, location int64, names []string, quantity *int64, photo *Photo) (int, error) {
  mode := "presence"
  if quantity != nil {
-  if *quantity < 1 || *quantity > 1<<53-1 { return 0,ErrInvalidBatch }
+  if *quantity < 1 || *quantity > maxQuantity { return 0,ErrInvalidBatch }
   mode = "exact"
  }
  tx, err := db.BeginTx(ctx,nil)

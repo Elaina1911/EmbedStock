@@ -4,19 +4,21 @@ import (
  "context"
  "database/sql"
  "errors"
- "math"
 )
 
 // Move transfers a whole stock row when amount is nil, or a positive
 // count for exact/estimated stock. Incompatible modes are never merged.
-func Move(ctx context.Context, db *sql.DB, item, from, to int64, amount *int64) error {
+func Move(ctx context.Context, db *sql.DB, item, from, to int64, amount *int64, previous StockState) error {
+ if !previous.Valid() { return ErrInvalidStock }
  if from == to { return errors.New("source equals destination") }
  tx, err := db.BeginTx(ctx,nil)
  if err != nil { return err }
  defer tx.Rollback()
  var mode, notes string
  var qty sql.NullInt64
- if err = tx.QueryRowContext(ctx,"SELECT mode,quantity,notes FROM stock WHERE item_id=? AND location_id=?",item,from).Scan(&mode,&qty,&notes); err != nil { return err }
+ err = tx.QueryRowContext(ctx,"SELECT mode,quantity,notes FROM stock WHERE item_id=? AND location_id=? AND mode=? AND quantity IS ?",item,from,previous.Mode,previous.Quantity).Scan(&mode,&qty,&notes)
+ if errors.Is(err,sql.ErrNoRows) {return ErrStockConflict}
+ if err!=nil {return err}
  whole := amount == nil
  moved := qty
  if amount != nil {
@@ -39,7 +41,7 @@ func Move(ctx context.Context, db *sql.DB, item, from, to int64, amount *int64) 
    dstNotes += notes
   }
   if moved.Valid {
-   if dstQty.Int64 > math.MaxInt64-moved.Int64 { return errors.New("quantity overflow") }
+   if dstQty.Int64 > maxQuantity-moved.Int64 { return errors.New("quantity overflow") }
    dstQty.Int64 += moved.Int64
   }
   _,err = tx.ExecContext(ctx,"UPDATE stock SET quantity=?,notes=? WHERE item_id=? AND location_id=?",dstQty,dstNotes,item,to)

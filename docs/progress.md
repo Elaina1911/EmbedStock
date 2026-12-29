@@ -2,8 +2,8 @@
 
 2026-12-20: initial product scope and engineering rules established. No implementation or runtime verification yet.
 
-- [ ] M1: Go/SQLite skeleton, migrations, core CRUD and stock transactions, tests.
-- [ ] M2: Vue responsive search, box browsing, quick entry and moves.
+- [x] M1: Go/SQLite skeleton, migrations, core CRUD and stock transactions, tests.
+- [x] M2: Vue responsive search, box browsing, quick entry and moves.
 - [ ] M3: photos, QR, CSV, backup/restore and LAN access protection.
 - [ ] M4: CI builds, end-to-end verification and Windows/Linux packaging.
 
@@ -41,3 +41,11 @@ Record actual commands, results and remaining blockers here. Do not mark milesto
 - Go 1.23.12 on Windows x64, toolchain under .tools: go vet and go test passed for all three packages, also with -race. vue-tsc and vite build passed. Playwright with Chrome against the GUI-subsystem build on port 18080 with an empty temporary data directory: all four specs passed, including that a paired phone does not see the quit button.
 - PE header of the release build reports subsystem 2 (GUI). A launch with no inherited handles (cmd start, like Explorer) served requests with no main window, wrote data/embedstock.log, and stopped with exit code 0 after POST /api/quit; the browser quit flow showed the exited screen and the process was gone. A launch with redirected output wrote its log to that file. The old console build reports subsystem 3.
 - Not verified: a real double-click on an interactive desktop, Ctrl+C inside an interactive console after AttachConsole, and the startup error dialog for a second instance. CI has not run on this branch.
+
+2026-12-29 — Stock lifecycle
+
+- Reproduced the stale-save bug in a temporary database. The old PUT returned 200 and inserted a stock row after removal. Edits now only update an observed row. Removal, consumption and moves check the previous state as well. Explicit restock can create a new position for an existing item. Refresh older desktop and phone pages after upgrading. Schema v2 is unchanged.
+- Added suggestions to single-item entry, per-position actions, filtered summaries and an out-of-stock view with explicit permanent deletion. Reusing an item preserves its ID, details and cover. Same-name items remain independent.
+- Windows x64 with Go 1.23.12 and the local tidy modfile passed go vet, go test -count=1 ./... and race tests with external linking and -lsynchronization. TestCompetingAdjustments passed 30 consecutive runs. Tests include backup while empty, reopening and restocking that snapshot, ID conflicts, stale moves, rejected duplicate writes, upper bounds and photos.
+- vue-tsc --noEmit, Vite production build and go build -ldflags "-H=windowsgui" passed. All five Playwright specs passed in installed Chrome on port 18080 with a fresh temporary directory. The new spec exercises two open pages, 360px layout, 10 + 20 units across boxes, consumption, transfer, stale editor rejection, exhaustion, re-entry, mixed modes and deletion.
+- Real phone camera, Wi-Fi and Windows Firewall behavior remain unverified. CSV import and general attachments are still open. The stock check compares current values and does not track change history.
