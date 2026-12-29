@@ -33,6 +33,16 @@ Windows starts the browser only on argument-free launch after binding the local 
 
 Location labels encode /?location=<id> on a user-specified origin. PNG rendering is local. Never encode credentials. The origin defaults to the computer's LAN address while phone access is on. The browser remembers the origin after download. Invalid or deleted IDs show a missing-location message instead of falling back to unrelated stock. The active box takes precedence over the last quick-entry destination. Tests use a fresh disposable database and decode the downloaded image before navigating.
 
+## Stock lifecycle
+
+An item survives the removal of its last stock row. No status column or zero quantity is stored. Search defaults to `scope=stock`. Use `scope=all` or `scope=empty` to include or isolate items without stock. For those items only, the response uses `location_id=0`, empty code, `mode=empty` and null quantity. A location filter never includes these entries. `item_id` loads one item across boxes. Quick entry uses `scope=all&suggest=...` to match names and models, limiting to eight IDs before joining their positions. Only explicit ID selection reuses an item. Batch entry still creates new items.
+
+Search summaries group the matched rows by immutable item ID, sum known counts with integer arithmetic, mark estimates and list uncounted positions separately. The restock panel requests the item independently of current filters. Storage stays at schema v2.
+
+Stock mutations require a JSON `previous` object containing the observed mode and quantity. Old clients must refresh. PUT /api/stock edits existing stock only. DELETE /api/stock/{item}/{location} removes one position. POST /api/move validates the source in its transaction and merges with the current compatible destination. POST /api/stock/adjust accepts item_id, location_id, action (restock or use), amount and previous. A new position requires restock with previous mode empty. Only that case permits an omitted amount for presence. Positive counts are bounded by the JavaScript safe integer limit. Taking the last counted unit removes the stock row. Presence is removed explicitly.
+
+Writes compare mode and quantity in the same statement or transaction that applies the change. A mismatch returns HTTP 409 and the UI refreshes without retrying. This protects the observed stock values, not edits to item metadata or intervening changes that return to the same values. After a lost response, reload before submitting again. A foreign key prevents permanent deletion of a stocked item.
+
 ## Phone photos and compatibility
 One optional cover belongs to an item, independent of its stock locations. Native file inputs request the rear camera or an existing picture. Browser canvas re-encoding removes EXIF and bounds the long edge to 1440 pixels. The server validates JPEG dimensions up to 1600 pixels per side before decoding, with a 700 KiB image limit under the 1 MiB JSON cap. The list requests small center crops lazily. Search returns photo_id (0 for none).
 

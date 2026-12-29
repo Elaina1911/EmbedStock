@@ -8,13 +8,10 @@ import {
 import BoxLabel from './BoxLabel.vue'
 import PhotoPicker from './PhotoPicker.vue'
 import PhoneAccess from './PhoneAccess.vue'
+import {groupStock, snapshot, summary, type Stock} from './stock'
 
 type Location = {id:number; code:string; name:string; notes:string; parent_id:number|null}
-type Stock = {
-  id:number; name:string; model:string; code:string; location_id:number; photo_id:number
-  quantity:number|null; mode:string; category:string; tags:string; specs:string; notes:string; unit:string
-}
-const panels = {add:'快速录入', box:'创建收纳盒', move:'库存转移', edit:'物品详情', boxEdit:'编辑收纳盒', qr:'二维码标签', phone:'手机访问'}
+const panels = {add:'快速录入', box:'创建收纳盒', move:'库存转移', edit:'物品详情', boxEdit:'编辑收纳盒', qr:'二维码标签', phone:'手机访问', restock:'补货', use:'取用'}
 const panel = ref<keyof typeof panels | ''>('')
 const page = ref<'items'|'boxes'|'ai'>('items')
 const dark = ref(localStorage.getItem('theme') === 'dark')
@@ -22,6 +19,14 @@ const searchInput = ref<HTMLInputElement|null>(null)
 const dialog = ref<HTMLDialogElement|null>(null)
 const locations = ref<Location[]>([])
 const rows = ref<Stock[]>([])
+const scope = ref<'stock'|'all'|'empty'>('stock')
+const summaries = computed(() => {
+  const result = new Map<number,string>()
+  for (const [id,group] of groupStock(rows.value)) {
+    if (group.length>1) result.set(id,(query.value.trim()?'匹配 ':'')+group.length+' 处 · '+summary(group))
+  }
+  return result
+})
 const selected = ref(new Set<string>())
 const query = ref(''), category = ref('')
 const initial = new URLSearchParams(location.search).getAll('location')
@@ -46,6 +51,20 @@ const names = ref(''), target = ref<number|null>(null), count = ref<number|''>('
 const entries = computed(() => names.value.split('\n').map(n => n.trim()).filter(Boolean))
 const moving = ref<Stock|null>(null), destination = ref<number|null>(null), moveAmount = ref<number|''>('')
 const editing = ref<Stock|null>(null)
+const original = ref<Stock|null>(null)
+const candidates = ref<Stock[][]>([])
+const checkingNames = ref(false)
+const fromQuickEntry = ref(false)
+const suggestionError = ref('')
+const positions = ref<Stock[]>([])
+const adjusting = ref<Stock|null>(null)
+const adjustLocation = ref(0)
+const amount = ref<number|''>('')
+const adjustRow = computed(() => positions.value.find(s=>s.location_id===adjustLocation.value))
+const after = computed(() => {
+  if (!amount.value) return null
+  return (adjustRow.value?.quantity ?? 0) + (panel.value==='use' ? -amount.value : amount.value)
+})
 const newPhoto = ref(''), editPhoto = ref(''), processing = ref(false)
 const singleOnly = computed(() => count.value !== '' || !!newPhoto.value)
 const box = ref<Location>({id:0,code:'',name:'',notes:'',parent_id:null})
@@ -128,6 +147,7 @@ function exportSelected() {
 function browse(id = '') {
   page.value = 'items'
   query.value = category.value = ''
+  scope.value = 'stock'
   filter.value = id
   notice.value = ''
 }
@@ -143,6 +163,8 @@ function add() {
 }
 
 const messages:Record<string,string> = {
+  'stock changed':'库存已变化，本次操作未提交。请关闭窗口，核对最新库存后重试。',
+  'stock update failed':'库存写入失败，请重新加载并检查数据目录。',
   'invalid photo':'照片格式或尺寸不支持，请重新拍照。',
   'photo conflict':'照片或物品已变化，请刷新页面确认后再操作。',
   'location could not be created':'无法创建，请检查编号是否重复、上级位置是否存在。',
@@ -157,11 +179,12 @@ const messages:Record<string,string> = {
   'item identity changed or missing':'物品名称或 ID 已变化，请重新导出任务包。',
   'invalid JSON':'请检查数据格式和大小（最多 1 MB）。'
 }
-async function api(path:string, body?:unknown, method = body === undefined ? 'GET' : 'POST') {
-  const response = await fetch('/api/' + path, {method,
+async function api(path:string, body?:unknown, method = body === undefined ? 'GET' : 'POST', signal?:AbortSignal) {
+  const response = await fetch('/api/' + path, {method,signal,
     headers:body === undefined ? {} : {'Content-Type':'application/json'},body:JSON.stringify(body)})
   if (response.status === 401) throw new Error('此设备的配对已失效。请在电脑的 EmbedStock 中打开“手机访问”，重新扫码。')
   const data = await response.json()
+  if (data.error === 'stock changed') await search()
   if (!response.ok) throw new Error(messages[data.error] || data.error || '请求失败')
   return data
 }
@@ -186,7 +209,7 @@ async function search() {
   }
   searching.value = true
   try {
-    const result = await api('search?' + new URLSearchParams({q:query.value,location:filter.value}))
+    const result = await api('search?' + new URLSearchParams({q:query.value,location:filter.value,scope:filter.value?'stock':scope.value}))
     if (ticket !== sequence) return
     rows.value = result
     selected.value.clear()
@@ -222,12 +245,32 @@ watch(filter, value => {
   else url.searchParams.delete('location')
   history.replaceState(null,'',url)
 })
-watch([query,filter], () => {
+watch([query,filter,scope], () => {
   category.value = ''
   selected.value.clear()
   search()
 })
 watch(category, () => selected.value.clear())
+watch([panel,entries], ([active,list],_,cleanup) => {
+  candidates.value = []
+  suggestionError.value = ''
+  checkingNames.value = active==='add' && list.length===1
+  if (!checkingNames.value) return
+  const controller = new AbortController()
+  const timer = setTimeout(async () => {
+    try {
+      const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(3000)])
+      const matches:Stock[] = await api('search?scope=all&suggest='+encodeURIComponent(list[0]),undefined,'GET',signal)
+      if (controller.signal.aborted) return
+      candidates.value = [...groupStock(matches).values()]
+    } catch (e) {
+      if (!controller.signal.aborted) suggestionError.value = '已有物品查询失败。'+explain(e)
+    } finally {
+      if (!controller.signal.aborted) checkingNames.value = false
+    }
+  },180)
+  cleanup(() => { clearTimeout(timer); controller.abort() })
+})
 function saveBox() {
   return run(async () => {
     const {id,code,name,parent_id,notes} = box.value
@@ -258,16 +301,70 @@ function addItems() {
     const result = await api('batch',{location_id:id,names:entries.value,quantity:count.value || null,photo:newPhoto.value.split(',')[1]})
     names.value = count.value = newPhoto.value = ''
     close()
-    const refresh = !query.value && (!filter.value || filter.value === String(id))
+    const refresh = !query.value && scope.value==='stock' && (!filter.value || filter.value === String(id))
     browse(filter.value ? String(id) : '')
     notice.value = '已录入 ' + result.count + ' 项到 ' + byId.value.get(id!)?.code
     if (refresh) await search()
   })
 }
+function edit(s:Stock) {
+  original.value = s
+  editing.value = {...s}
+  panel.value = 'edit'
+}
+function useStock(s:Stock) {
+  adjusting.value = s
+  positions.value = [s]
+  adjustLocation.value = s.location_id
+  amount.value = s.quantity===null ? '' : 1
+  panel.value = 'use'
+}
+function restock(s:Stock, fromEntry=false) {
+  if (!locations.value.length) return createBox()
+  return run(async () => {
+    const matches:Stock[] = await api('search?scope=all&item_id='+s.id)
+    if (!matches.length) { await search(); throw new Error('物品已被删除，请重新选择。') }
+    positions.value = matches.filter(row => row.location_id)
+    adjusting.value = matches[0]
+    adjustLocation.value = (fromEntry ? target.value : s.location_id) || current.value?.id || locations.value[0].id
+    amount.value = fromEntry ? count.value : ''
+    fromQuickEntry.value = fromEntry
+    panel.value = 'restock'
+  })
+}
+function adjust() {
+  return run(async () => {
+    const item = adjusting.value!, row = adjustRow.value
+    const loc = adjustLocation.value, action = panel.value
+    const previous = row ? snapshot(row) : {mode:'empty'}
+    if (action==='use' && row?.mode==='presence') {
+      await api('stock/'+item.id+'/'+loc,{previous},'DELETE')
+    } else {
+      await api('stock/adjust',{item_id:item.id,location_id:loc,action,amount:amount.value || null,previous})
+    }
+    if (action==='restock' && fromQuickEntry.value) { names.value = ''; count.value = '' }
+    const done = action==='use' ? (after.value===0 || row?.mode==='presence' ? '已用完' : '已取用 '+amount.value) : '已补货'
+    close()
+    const changeView = action==='restock' && (scope.value==='empty' || (!!filter.value && filter.value!==String(loc)))
+    if (changeView) browse(filter.value ? String(loc) : '')
+    notice.value = item.name+' · '+byId.value.get(loc)?.code+' '+done
+    if (!changeView) await search()
+  })
+}
+function deleteItem() {
+  const item = original.value!
+  if (!confirm('永久删除“'+item.name+'”的资料和照片？此操作无法撤销。')) return
+  return run(async () => {
+    await api('items/'+item.id,undefined,'DELETE')
+    close()
+    notice.value = '已删除物品资料和照片'
+    await search()
+  })
+}
 function move() {
   return run(async () => {
     const s = moving.value!
-    await api('move',{item_id:s.id,from:s.location_id,to:destination.value,amount:moveAmount.value || null})
+    await api('move',{item_id:s.id,from:s.location_id,to:destination.value,amount:moveAmount.value || null,previous:snapshot(s)})
     close()
     notice.value = s.name + ' 已转移到 ' + byId.value.get(destination.value!)?.code
     await search()
@@ -297,7 +394,9 @@ function saveItem() {
 function saveQuantity() {
   return run(async () => {
     const s = editing.value!
-    await api('stock',{item_id:s.id,location_id:s.location_id,mode:s.mode,quantity:s.mode === 'presence' ? null : s.quantity},'PUT')
+    const next = {...s,quantity:s.mode==='presence' ? null : s.quantity}
+    await api('stock',{item_id:s.id,location_id:s.location_id,...snapshot(next),previous:snapshot(original.value!)},'PUT')
+    original.value = next
     notice.value = '库存数量已保存'
     await search()
   })
@@ -306,7 +405,7 @@ function removeStock() {
   const s = editing.value!
   if (!confirm('确认从 ' + s.code + ' 移除“' + s.name + '”的全部库存？其他位置不受影响。')) return
   return run(async () => {
-    await api('stock/'+s.id+'/'+s.location_id,undefined,'DELETE')
+    await api('stock/'+s.id+'/'+s.location_id,{previous:snapshot(original.value!)},'DELETE')
     close()
     notice.value = '库存已移除'
     await search()
@@ -393,7 +492,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
             </p>
             <p v-else-if="page==='boxes'">{{locations.length}} 个收纳盒 · 按实际摆放位置组织器件</p>
             <p v-else-if="page==='ai'">使用 JSON 任务包补充器件资料</p>
-            <p v-else-if="!filter">{{locations.length}} 个收纳盒 · {{visible.length}} 条库存记录</p>
+            <p v-else-if="!filter">{{locations.length}} 个收纳盒 · {{visible.length}} 条记录</p>
           </div>
           <div class="actions" v-if="page==='items' && locations.length && (!filter||current)">
             <button v-if="current" class="icon" title="二维码标签" aria-label="二维码标签" @click="box=current;openAccess('qr')"><QrCode/></button>
@@ -405,7 +504,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           <MapPin/><h2>找不到这个收纳盒</h2><p>请检查标签是否有效，或确认当前打开的是原库存数据库。</p>
           <button @click="browse()">查看全部物品</button>
         </div>
-        <div v-else-if="!locations.length && page!=='ai'" class="welcome card">
+        <div v-else-if="!locations.length && (page==='boxes'||(page==='items'&&scope==='stock'))" class="welcome card">
           <div class="illustration" aria-hidden="true">
             <div class="bin"><i></i><i></i><i></i><i></i></div>
             <span><MapPin :size="24"/> A01</span>
@@ -413,6 +512,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           <h2>从一个收纳盒开始</h2>
           <p>给手边的抽屉或零件盒一个编号，再粘贴器件清单。<br>数量可以稍后补充。</p>
           <button class="primary" @click="createBox(true)"><Plus/>创建并录入物品</button>
+          <button v-if="page==='items'" class="link" @click="scope='empty'">查看已用完的物品</button>
         </div>
         <template v-else-if="page==='items'">
           <div class="toolbar">
@@ -421,7 +521,10 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
               <button v-if="query" class="icon" aria-label="清空搜索" @click="query='';focusSearch()"><X/></button>
             </div>
             <select v-model="category" aria-label="分类"><option value="">全部分类</option><option v-for="c in categories" :key="c">{{c}}</option></select>
-            <select v-model="filter" aria-label="位置"><option value="">全部位置</option><option v-for="l in locations" :key="l.id" :value="String(l.id)">{{boxTitle(l)}}</option></select>
+            <select v-if="!filter" v-model="scope" aria-label="库存状态">
+              <option value="stock">有库存</option><option value="all">全部状态</option><option value="empty">已用完</option>
+            </select>
+            <select v-if="filter||scope!=='empty'" v-model="filter" aria-label="位置"><option value="">全部位置</option><option v-for="l in locations" :key="l.id" :value="String(l.id)">{{boxTitle(l)}}</option></select>
           </div>
           <div v-if="selected.size" class="selection">
             已选 {{selected.size}} 项
@@ -442,19 +545,23 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
               </tr></thead>
               <tbody><tr v-for="s in visible" :key="rowKey(s)">
                 <td class="check"><input v-model="selected" type="checkbox" aria-label="选择物品" :value="rowKey(s)"></td>
-                <td class="item"><button @click="editing={...s};panel='edit'">
+                <td class="item"><button @click="edit(s)">
                   <img v-if="s.photo_id" class="item-icon" :src="'/api/photos/'+s.photo_id+'?thumb=1'" loading="lazy" alt="">
                   <span v-else class="item-icon"><Package/></span>
-                  <span>{{s.name}}<small v-if="s.model">{{s.model}}</small></span>
+                  <span>{{s.name}}<small v-if="s.model">{{s.model}}</small>
+                    <small v-if="summaries.has(s.id)" class="summary">{{summaries.get(s.id)}}</small>
+                  </span>
                 </button></td>
                 <td class="category">{{s.category||'—'}}</td>
-                <td class="place"><button :title="byId.get(s.location_id)?.name" @click="browse(String(s.location_id))"><MapPin/>{{s.code}}</button></td>
-                <td class="quantity"><span v-if="s.quantity===null" class="present">有库存</span>
+                <td class="place"><button v-if="s.location_id" :title="byId.get(s.location_id)?.name" @click="browse(String(s.location_id))"><MapPin/>{{s.code}}</button><small v-else>未存放</small></td>
+                <td class="quantity"><small v-if="s.mode==='empty'">已用完</small><span v-else-if="s.quantity===null" class="present">有库存</span>
                   <strong v-else>{{s.mode==='estimated'?'约 ':''}}{{s.quantity}} {{s.unit}}</strong>
                 </td>
                 <td class="tools"><div class="actions">
-                  <button class="icon" aria-label="编辑" title="编辑" @click="editing={...s};panel='edit'"><Pencil/></button>
-                  <button class="icon" aria-label="转移" title="转移" @click="moving=s;destination=null;moveAmount='';panel='move'"><ArrowRightLeft/></button>
+                  <button v-if="s.location_id" class="quick" @click="useStock(s)">{{s.mode==='presence'?'用完':'取用'}}</button>
+                  <button class="quick" :disabled="busy" @click="restock(s)">{{locations.length?'补货':'先建盒'}}</button>
+                  <button class="icon" aria-label="编辑" title="编辑" @click="edit(s)"><Pencil/></button>
+                  <button v-if="s.location_id" class="icon" aria-label="转移" title="转移" @click="moving=s;destination=null;moveAmount='';panel='move'"><ArrowRightLeft/></button>
                 </div></td>
               </tr></tbody>
             </table>
@@ -462,6 +569,10 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
               <LoaderCircle v-if="searching" class="spin"/>
               <template v-else-if="query||category">
                 <Search/><h2>没有匹配的物品</h2><button @click="browse()">清除全部筛选</button>
+                <button v-if="!filter&&scope==='stock'" @click="scope='all'">同时查找已用完的物品</button>
+              </template>
+              <template v-else-if="scope==='empty'">
+                <Package/><h2>没有已用完的物品</h2><button @click="browse()">返回库存</button>
               </template>
               <template v-else>
                 <Package/><h2>{{current?'盒内还没有物品':'还没有库存记录'}}</h2>
@@ -470,7 +581,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
               </template>
             </div>
           </div>
-          <footer v-if="visible.length">共 {{visible.length}} 条库存位置记录</footer>
+          <footer v-if="visible.length">共 {{visible.length}} 条记录</footer>
         </template>
         <div v-else-if="page==='boxes'" class="box-grid">
           <article class="card" v-for="l in locations" :key="l.id">
@@ -519,6 +630,15 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           <label>物品名称（每行一个）
             <textarea v-model="names" data-focus rows="6" placeholder="HPM5361&#10;STM32H723 开发板&#10;ICM42688 模块" required></textarea>
           </label>
+          <div v-if="candidates.length" class="suggestions">
+            <small>已有物品 · 选择补货可沿用资料和照片{{candidates.length===8?'（最多显示 8 项）':''}}</small>
+            <button v-for="group in candidates" :key="group[0].id" type="button" :disabled="busy||processing||!!newPhoto" @click="restock(group[0],true)">
+              <span>{{group[0].name}} {{group[0].model}}<small>#{{group[0].id}} · {{group.map(s=>s.code).filter(Boolean).join(' / ')}} {{summary(group)}}</small></span>
+              <b>补货</b>
+            </button>
+            <small v-if="newPhoto">请先移除新照片，补货后可在详情中更换。</small>
+          </div>
+          <p v-if="suggestionError" class="warning">{{suggestionError}}</p>
           <label v-if="entries.length<=1 || count!==''">精确数量（可选）
             <input v-model.number="count" type="number" min="1" step="1" max="9007199254740991" placeholder="留空仅记录有库存">
           </label>
@@ -526,7 +646,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           <p v-if="entries.length>1000" class="error">一次最多录入 1000 项。</p>
           <p v-else-if="entries.length>1 && singleOnly" class="warning">批量录入前请清空数量和照片，或保留一个物品名称。</p>
           <p v-else>{{entries.length}} 项 · 每行创建一条新记录，同名物品也会分别保存。</p>
-          <button class="primary" :disabled="busy||processing||!target||!entries.length||entries.length>1000||(entries.length>1&&singleOnly)">录入库存</button>
+          <button class="primary" :disabled="busy||processing||checkingNames||!target||!entries.length||entries.length>1000||(entries.length>1&&singleOnly)">{{checkingNames?'查询已有物品…':candidates.length?'仍作为新物品录入':'录入库存'}}</button>
         </form>
         <button class="link" :disabled="busy||processing" @click="createBox(true)"><Plus/>新建收纳盒</button>
       </template>
@@ -556,7 +676,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           <label>备注<textarea v-model="editing.notes"></textarea></label>
           <button :disabled="busy||!editing.name.trim()">保存物品资料</button>
         </form>
-        <form @submit.prevent="saveQuantity">
+        <form v-if="editing.location_id" @submit.prevent="saveQuantity">
           <h3>{{editing.code}} 的库存</h3>
           <label>数量模式<select v-model="editing.mode">
             <option value="presence">仅记录存在</option><option value="exact">精确数量</option><option value="estimated">估算数量</option>
@@ -565,7 +685,43 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           <button class="primary" :disabled="busy">保存数量</button>
           <button type="button" class="danger" :disabled="busy||processing||!!editPhoto" @click="removeStock"><Trash2/>移除此位置库存</button>
         </form>
+        <div v-else class="retired">
+          <p>已用完 · 资料和照片会保留，补货时可继续使用。</p>
+          <button class="danger" :disabled="busy||processing||!!editPhoto" @click="deleteItem"><Trash2/>永久删除物品</button>
+        </div>
       </template>
+      <form v-if="adjusting && (panel==='restock'||panel==='use')" @submit.prevent="adjust">
+        <div>
+          <h3>{{adjusting.name}} {{adjusting.model}}</h3>
+          <p v-if="panel==='restock'">#{{adjusting.id}} · {{summary(positions)}}</p>
+          <p v-else>从 {{adjusting.code}} 取用</p>
+        </div>
+        <label v-if="panel==='restock'">补货位置
+          <select v-model="adjustLocation" required :disabled="busy" @change="amount=''">
+            <option v-for="l in locations" :key="l.id" :value="l.id">{{boxTitle(l)}}</option>
+          </select>
+        </label>
+        <template v-if="adjustRow?.mode==='presence'">
+          <p v-if="panel==='use'">这里仅记录了有库存。确认用完后将移除此位置的库存，保留物品资料和照片。</p>
+          <p v-else class="warning">这里已记录有库存，无需重复添加。请选其他位置，或在物品详情中设置实际总数。</p>
+          <button v-if="panel==='use'" class="primary" :disabled="busy">确认用完</button>
+        </template>
+        <template v-else>
+          <p v-if="adjustRow">当前库存 {{adjustRow.mode==='estimated'?'约 ':''}}{{adjustRow.quantity}} {{adjusting.unit}}</p>
+          <label>{{panel==='use'?'取用数量':adjustRow?'补货数量':'补货数量（可选）'}}
+            <input v-model.number="amount" type="number" data-focus min="1" step="1" :required="!!adjustRow"
+              :max="panel==='use'?adjustRow?.quantity??0:9007199254740991-(adjustRow?.quantity??0)"
+              :placeholder="adjustRow?'输入数量':'留空仅记录有库存'">
+          </label>
+          <button v-if="panel==='use'" type="button" class="link" @click="amount=adjustRow?.quantity??''">全部用完</button>
+          <p v-if="after!==null&&after>=0&&Number.isSafeInteger(after)" class="result">
+            {{after===0?'此位置将用完，保留物品资料和照片':'操作后库存 '+(adjustRow?.mode==='estimated'?'约 ':'')+after+' '+adjusting.unit}}
+          </p>
+          <button class="primary" :disabled="busy">{{panel==='restock'?'确认补货':after===0?'确认用完':'确认取用'}}</button>
+        </template>
+        <button v-if="panel==='restock'&&fromQuickEntry" type="button" :disabled="busy" @click="panel='add'">返回快速录入</button>
+        <button v-else type="button" :disabled="busy" @click="close">取消</button>
+      </form>
       <form v-if="moving && panel==='move'" @submit.prevent="move">
         <h3>{{moving.name}}</h3>
         <p>从 {{moving.code}} 转出 · {{moving.quantity===null?'仅记录存在，将整项转移':(moving.mode==='estimated'?'约 ':'')+moving.quantity+' '+moving.unit}}</p>

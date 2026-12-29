@@ -65,7 +65,7 @@ test('create a box, scan its printed label, restock and retire it', async ({page
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy()
   for (const row of await (await request.get('/api/search')).json()) {
     if (![id,other.id].includes(row.location_id)) continue
-    expect((await request.delete('/api/stock/'+row.id+'/'+row.location_id)).ok()).toBeTruthy()
+    expect((await request.delete('/api/stock/'+row.id+'/'+row.location_id,{data:{previous:{mode:row.mode,quantity:row.quantity}}})).ok()).toBeTruthy()
     expect((await request.delete('/api/items/'+row.id)).ok()).toBeTruthy()
   }
   for (const key of [id,other.id]) expect((await request.delete('/api/locations/'+key)).ok()).toBeTruthy()

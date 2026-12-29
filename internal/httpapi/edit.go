@@ -5,6 +5,7 @@ import (
  "net/http"
  "strconv"
  "strings"
+ "github.com/Elaina1911/EmbedStock/internal/store"
 )
 
 func editRoutes(m *http.ServeMux,db *sql.DB){
@@ -24,15 +25,22 @@ func editRoutes(m *http.ServeMux,db *sql.DB){
   changed(w,res,e)
  })
  m.HandleFunc("PUT /api/stock",func(w http.ResponseWriter,r *http.Request){
-  var p struct{ItemID int64 `json:"item_id"`;LocationID int64 `json:"location_id"`;Mode string;Quantity *int64}
+  var p struct{ItemID int64 `json:"item_id"`;LocationID int64 `json:"location_id"`;store.StockState;Previous store.StockState}
   if !decode(w,r,&p){return}
-  if !(p.Mode=="presence"&&p.Quantity==nil || (p.Mode=="exact"||p.Mode=="estimated")&&p.Quantity!=nil&&*p.Quantity>0){fail(w,400,"invalid quantity mode");return}
-  res,e:=db.ExecContext(r.Context(),"INSERT INTO stock(item_id,location_id,mode,quantity) VALUES(?,?,?,?) ON CONFLICT(item_id,location_id) DO UPDATE SET mode=excluded.mode,quantity=excluded.quantity",p.ItemID,p.LocationID,p.Mode,p.Quantity)
-  changed(w,res,e)
+  stockReply(w,store.ReplaceStock(r.Context(),db,p.ItemID,p.LocationID,p.Previous,&p.StockState))
+ })
+ m.HandleFunc("POST /api/stock/adjust",func(w http.ResponseWriter,r *http.Request){
+  var p struct{ItemID int64 `json:"item_id"`;LocationID int64 `json:"location_id"`;Action string;Amount *int64;Previous store.StockState}
+  if !decode(w,r,&p){return}
+  stockReply(w,store.AdjustStock(r.Context(),db,p.ItemID,p.LocationID,p.Previous,p.Action,p.Amount))
  })
  m.HandleFunc("DELETE /api/stock/{item}/{location}",func(w http.ResponseWriter,r *http.Request){
-  res,e:=db.ExecContext(r.Context(),"DELETE FROM stock WHERE item_id=? AND location_id=?",r.PathValue("item"),r.PathValue("location"))
-  changed(w,res,e)
+  var p struct{Previous store.StockState}
+  if !decode(w,r,&p){return}
+  item,err:=strconv.ParseInt(r.PathValue("item"),10,64)
+  loc,locErr:=strconv.ParseInt(r.PathValue("location"),10,64)
+  if err!=nil||locErr!=nil {fail(w,400,"invalid id");return}
+  stockReply(w,store.ReplaceStock(r.Context(),db,item,loc,p.Previous,nil))
  })
  m.HandleFunc("DELETE /api/items/{id}",func(w http.ResponseWriter,r *http.Request){
   res,e:=db.ExecContext(r.Context(),"DELETE FROM items WHERE id=?",r.PathValue("id"))
@@ -42,6 +50,14 @@ func editRoutes(m *http.ServeMux,db *sql.DB){
   res,e:=db.ExecContext(r.Context(),"DELETE FROM locations WHERE id=?",r.PathValue("id"))
   changed(w,res,e)
  })
+}
+func stockReply(w http.ResponseWriter,err error){
+ switch err {
+ case nil: reply(w,map[string]bool{"ok":true})
+ case store.ErrStockConflict: fail(w,409,err.Error())
+ case store.ErrInvalidStock: fail(w,400,err.Error())
+ default: fail(w,500,"stock update failed")
+ }
 }
 func changed(w http.ResponseWriter,res sql.Result,e error){
  if e!=nil{fail(w,409,"operation conflicts with existing data");return}

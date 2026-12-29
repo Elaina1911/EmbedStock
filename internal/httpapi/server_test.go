@@ -25,7 +25,7 @@ func TestWorkflow(t *testing.T){
  call("POST","/api/batch",`{"location_id":1,"names":["HPM5361","六轴传感器"]}`,200)
  var rows []struct{ID int64;Code string}
  if e=json.Unmarshal([]byte(call("GET","/api/search?q=hpm5361","",200)),&rows);e!=nil||len(rows)!=1||rows[0].Code!="A01" {t.Fatalf("search: %v %v",rows,e)}
- call("POST","/api/move",`{"item_id":1,"from":1,"to":2}`,200)
+ call("POST","/api/move",`{"item_id":1,"from":1,"to":2,"previous":{"mode":"presence"}}`,200)
  if !strings.Contains(call("GET","/api/search?q=HPM","",200),"B01"){t.Fatal("move not visible")}
  call("POST","/api/batch",`{"location_id":999,"names":["invalid"]}`,409)
  call("POST","/api/locations",`{"code":"A01"}`,409)

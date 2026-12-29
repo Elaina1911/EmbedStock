@@ -5,6 +5,7 @@ import (
  "encoding/json"
  "io"
  "net/http"
+ "strconv"
  "strings"
  "github.com/Elaina1911/EmbedStock/internal/store"
 )
@@ -62,11 +63,35 @@ func New(db *sql.DB) http.Handler {
  m.HandleFunc("GET /api/search",func(w http.ResponseWriter,r *http.Request){
   q:=strings.TrimSpace(r.URL.Query().Get("q"))
   loc:=r.URL.Query().Get("location")
-  rows,e:=db.QueryContext(r.Context(),`SELECT i.id,i.name,i.model,i.category,i.tags,i.specs,i.notes,i.unit,s.location_id,l.code,s.quantity,s.mode,coalesce(p.id,0)
-  FROM items i JOIN stock s ON s.item_id=i.id JOIN locations l ON l.id=s.location_id
+  scope:=r.URL.Query().Get("scope")
+  if scope=="" {scope="stock"}
+  if scope!="stock" && scope!="empty" && scope!="all" {fail(w,400,"invalid scope");return}
+  var item int64
+  if id:=r.URL.Query().Get("item_id");id!=""{
+   var err error
+   item,err=strconv.ParseInt(id,10,64)
+   if err!=nil||item<=0{fail(w,400,"invalid id");return}
+  }
+  // Limit suggested item IDs before joining positions so totals stay complete.
+  where:="1"
+  args:=[]any{scope,loc,q}
+  if term:=strings.TrimSpace(r.URL.Query().Get("suggest"));term!="" {
+   if item!=0 || loc!="" || q!="" {fail(w,400,"invalid suggestion filters");return}
+   where=`i.id IN (SELECT id FROM items WHERE instr(lower(name),lower(?4))>0 OR instr(lower(model),lower(?4))>0
+    ORDER BY (name=?4 COLLATE NOCASE OR model=?4 COLLATE NOCASE) DESC,name,id LIMIT 8)`
+   args=append(args,term)
+  } else if item!=0 {
+   where="i.id=?4"
+   args=append(args,item)
+  }
+  rows,e:=db.QueryContext(r.Context(),`SELECT i.id,i.name,i.model,i.category,i.tags,i.specs,i.notes,i.unit,coalesce(s.location_id,0),coalesce(l.code,''),s.quantity,coalesce(s.mode,'empty'),coalesce(p.id,0)
+  FROM items i LEFT JOIN stock s ON s.item_id=i.id LEFT JOIN locations l ON l.id=s.location_id
   LEFT JOIN item_photos p ON p.item_id=i.id
-  WHERE instr(lower(i.name||' '||i.model||' '||i.category||' '||i.tags||' '||i.specs||' '||i.notes||' '||l.code||' '||l.name),lower(?))>0
-  AND (?='' OR CAST(l.id AS TEXT)=?) ORDER BY i.name,i.id,l.code`,q,loc,loc)
+  WHERE `+where+`
+  AND (?1='all' OR (?1='empty' AND s.item_id IS NULL) OR (?1='stock' AND s.item_id IS NOT NULL))
+  AND (?2='' OR CAST(l.id AS TEXT)=?2)
+  AND (?3='' OR instr(lower(i.name||' '||i.model||' '||i.category||' '||i.tags||' '||i.specs||' '||i.notes||' '||coalesce(l.code,'')||' '||coalesce(l.name,'')),lower(?3))>0)
+  ORDER BY i.name,i.id,l.code`,args...)
   if e!=nil {fail(w,500,"query failed");return};defer rows.Close()
   out:=[]map[string]any{}
   for rows.Next(){var id,lid,photo int64;var name,model,category,tags,specs,notes,unit,code,mode string;var qty *int64
@@ -76,10 +101,11 @@ func New(db *sql.DB) http.Handler {
   if rows.Err()!=nil {fail(w,500,"query failed");return};reply(w,out)
  })
  m.HandleFunc("POST /api/move",func(w http.ResponseWriter,r *http.Request){
-  var p struct{ItemID int64 `json:"item_id"`;From int64;To int64;Amount *int64}
+  var p struct{ItemID int64 `json:"item_id"`;From int64;To int64;Amount *int64;Previous store.StockState}
   if !decode(w,r,&p){return}
-  if e:=store.Move(r.Context(),db,p.ItemID,p.From,p.To,p.Amount);e!=nil {fail(w,409,"move failed");return}
-  reply(w,map[string]bool{"ok":true})
+  e:=store.Move(r.Context(),db,p.ItemID,p.From,p.To,p.Amount,p.Previous)
+  if e!=nil && e!=store.ErrStockConflict && e!=store.ErrInvalidStock {fail(w,409,"move failed");return}
+  stockReply(w,e)
  })
  editRoutes(m,db)
  photoRoutes(m,db)

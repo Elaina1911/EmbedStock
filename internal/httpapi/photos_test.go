@@ -56,7 +56,8 @@ func TestItemPhotos(t *testing.T) {
 	call("POST", "/api/batch", batch, 400)
 	batch["names"] = []string{"板子"}
 	call("POST", "/api/batch", batch, 200)
-	call("POST", "/api/move", map[string]int{"item_id": 1, "from": 1, "to": 2}, 200)
+	previous := map[string]string{"mode": "presence"}
+	call("POST", "/api/move", map[string]any{"item_id": 1, "from": 1, "to": 2, "previous": previous}, 200)
 	if !bytes.Contains(call("GET", "/api/search?location=2", nil, 200), []byte(`"photo_id":1`)) {
 		t.Fatal("missing cover after move")
 	}
@@ -90,7 +91,11 @@ func TestItemPhotos(t *testing.T) {
 	call("DELETE", route, map[string]int{"previous": 2}, 200)
 	call("GET", "/api/photos/2", nil, 404)
 	call("PUT", route, map[string]any{"previous": 0, "photo": data}, 200)
-	call("DELETE", "/api/stock/1/2", nil, 200)
+	call("DELETE", "/api/stock/1/2", map[string]any{"previous": previous}, 200)
+	call("GET", "/api/photos/3", nil, 200)
+	call("POST", "/api/stock/adjust", map[string]any{"item_id": 1, "location_id": 1, "action": "restock", "previous": map[string]string{"mode": "empty"}}, 200)
+	call("GET", "/api/photos/3", nil, 200)
+	call("DELETE", "/api/stock/1/1", map[string]any{"previous": previous}, 200)
 	call("DELETE", "/api/items/1", nil, 200)
 	call("GET", "/api/photos/3", nil, 404)
 }
