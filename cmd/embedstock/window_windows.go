@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -51,7 +53,11 @@ func windowDPI() (int32, func(), error) {
 	return int32(dpi), func() { set.Call(prev) }, nil
 }
 
-func runWindow(ctx context.Context, url string) error {
+func runWindow(ctx context.Context, url string, local *http.ServeMux) error {
+	return runNamedWindow(ctx, url, "EmbedStock", local)
+}
+
+func runNamedWindow(ctx context.Context, url, class string, local *http.ServeMux) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -70,24 +76,40 @@ func runWindow(ctx context.Context, url string) error {
 	defer win.CoUninitialize()
 	d := &desktop{url: url}
 	instance := win.GetModuleHandle(nil)
-	name, _ := windows.UTF16PtrFromString("EmbedStock")
+	name, _ := windows.UTF16PtrFromString(class)
+	title, _ := windows.UTF16PtrFromString("EmbedStock")
 	wc := win.WNDCLASSEX{HInstance: instance, LpszClassName: name, LpfnWndProc: windows.NewCallback(d.proc)}
 	wc.CbSize = uint32(unsafe.Sizeof(wc))
 	if win.RegisterClassEx(&wc) == 0 {
 		return errors.New("注册 EmbedStock 窗口失败")
 	}
-	defer win.UnregisterClass(name)
+	// UnregisterClassW requires the module that registered the class. The
+	// win wrapper omits this argument, leaving the class registered.
+	defer func() {
+		unregister := windows.NewLazySystemDLL("user32.dll").NewProc("UnregisterClassW")
+		if ok, _, err := unregister.Call(uintptr(unsafe.Pointer(name)), uintptr(instance)); ok == 0 {
+			log.Printf("UnregisterClassW: %v", err)
+		}
+	}()
 	width, height := win.GetSystemMetrics(win.SM_CXSCREEN), win.GetSystemMetrics(win.SM_CYSCREEN)
 	w, h := min(width*9/10, 1440*dpi/96), min(height*9/10, 940*dpi/96)
 	// Keep the native sizing and system commands, with a fully client-drawn frame.
 	const style = win.WS_POPUP | win.WS_THICKFRAME | win.WS_MINIMIZEBOX | win.WS_MAXIMIZEBOX | win.WS_SYSMENU | win.WS_CLIPCHILDREN
-	hwnd := win.CreateWindowEx(0, name, name, style,
+	hwnd := win.CreateWindowEx(0, name, title, style,
 		(width-w)/2, (height-h)/2, w, h, 0, 0, instance, nil)
 	if hwnd == 0 {
 		return errors.New("无法创建 EmbedStock 窗口")
 	}
 	d.hwnd = hwnd
 	defer win.DestroyWindow(hwnd)
+	key, detach, err := bindFrame(local, url, func(action uintptr) bool {
+		return win.PostMessage(hwnd, frameMessage, action, 0) != 0
+	})
+	if err != nil {
+		return err
+	}
+	defer detach()
+	d.url = url + "/#window=" + key
 	defer func() {
 		if d.view != nil {
 			d.view.Release()
@@ -134,6 +156,9 @@ func (d *desktop) fail(err error) {
 
 func (d *desktop) proc(hwnd win.HWND, msg uint32, wp, lp uintptr) uintptr {
 	switch msg {
+	case frameMessage:
+		d.frameCommand(wp)
+		return 0
 	case win.WM_NCCALCSIZE:
 		return 0
 	case win.WM_GETMINMAXINFO:
@@ -240,9 +265,5 @@ func (d *desktop) controllerReady(hr int32, c *edge.ICoreWebView2Controller) {
 		return
 	}
 	d.view = view
-	if err := d.listen(); err != nil {
-		d.fail(err)
-		return
-	}
 	d.fail(view.Navigate(d.url))
 }

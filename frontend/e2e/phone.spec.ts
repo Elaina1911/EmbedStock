@@ -65,6 +65,7 @@ test('pair a phone from the desktop, then revoke it', async ({page, browser, req
     await expect(tab.getByRole('button',{name:'手机访问'})).toHaveCount(0)
     await expect(tab.getByRole('button',{name:'退出程序'})).toHaveCount(0)
     expect((await phone.request.get(origin+'/api/access')).status()).toBe(404)
+    expect((await phone.request.post(origin+'/api/window/close')).status()).toBe(404)
     expect((await phone.request.put(origin+'/api/access',{data:{enabled:false}})).ok()).toBeFalsy()
     expect((await (await request.get('/api/access')).json()).enabled).toBe(true)
     const [created] = (await (await request.get('/api/locations')).json()).filter((l:{code:string}) => l.code === 'PHONE-01')

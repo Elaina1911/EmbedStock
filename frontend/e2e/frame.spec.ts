@@ -6,16 +6,25 @@ test('window commands only appear inside the desktop host',async({page})=>{
   await expect(page.locator('.window-controls')).toHaveCount(0)
 
   const commands:string[]=[]
-  await page.exposeFunction('postCommand',(value:string)=>commands.push(value))
+  await page.route('**/api/window/*',async route=>{
+    const request=route.request()
+    expect(request.method()).toBe('POST')
+    expect(request.headers()['x-embedstock-window']).toBe('test-key')
+    const command=request.url().split('/').pop()!
+    commands.push(command)
+    await route.fulfill({status:204})
+    if(command==='maximize') await page.evaluate(()=>{
+      const host=(window as Window & {chrome?:{webview?:EventTarget}}).chrome?.webview
+      host?.dispatchEvent(new MessageEvent('message',{data:'maximized'}))
+    })
+  })
   await page.addInitScript(()=>{
     const host=new EventTarget()
-    Object.assign(host,{postMessage:(value:string)=>{
-      void (window as Window & {postCommand?:(value:string)=>void}).postCommand?.(value)
-      if (value==='maximize') host.dispatchEvent(new MessageEvent('message',{data:'maximized'}))
-    }})
     Object.assign((window as Window & {chrome?:object}).chrome ??= {},{webview:host})
   })
+  await page.evaluate(()=>{location.hash='window=test-key'})
   await page.reload()
+  await expect.poll(()=>commands).toEqual(['ready'])
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await page.locator('.brand').dblclick()
   await expect(button('还原')).toBeVisible()

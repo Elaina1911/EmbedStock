@@ -36,9 +36,17 @@ func main(){
  flag.Parse()
  var confirm confirmMigration
  if runtime.GOOS=="windows" && *interactive {confirm=askMigration}
- var desktop desktopWindow
- if *window {desktop=runWindow}
- if err:=serve(*dir,*port,*restore,*lan,confirm,desktop);err!=nil{
+ start:=func(desktop desktopWindow)error{return serve(*dir,*port,*restore,*lan,confirm,desktop)}
+ var err error
+ switch {
+ case !*window:
+  err=start(nil)
+ case len(os.Args)==1:
+  err=launchPortable(start)
+ default:
+  err=start(runWindow)
+ }
+ if err!=nil{
   if err==errCancelled{return}
   log.Print(err)
   // Without a console the message would be lost, so always show it.
@@ -47,7 +55,7 @@ func main(){
  }
 }
 
-type desktopWindow func(context.Context,string) error
+type desktopWindow func(context.Context,string,*http.ServeMux) error
 
 func serve(dir,port,restore string,lan bool,confirm confirmMigration,desktop desktopWindow)error{
  // The loopback port doubles as the single-instance lock. Take it before
@@ -80,14 +88,13 @@ func serve(dir,port,restore string,lan bool,confirm confirmMigration,desktop des
  go access.watch(ctx)
  // Quitting exists only on the loopback listener: phones cannot stop the
  // program, and the request must not arrive from another website.
- quit:=make(chan struct{},1)
  local:=http.NewServeMux()
  local.Handle("/api/access",access)
  local.HandleFunc("/api/quit",func(w http.ResponseWriter,r *http.Request){
   if r.Method!=http.MethodPost {w.Header().Set("Allow","POST");http.Error(w,"method not allowed",http.StatusMethodNotAllowed);return}
   w.Header().Set("Content-Type","application/json; charset=utf-8")
   w.Write([]byte(`{"ok":true}`))
-  select {case quit<-struct{}{}:default:}
+  stop()
  })
  local.Handle("/",app)
  log.Printf("Data directory: %s",dir)
@@ -101,20 +108,17 @@ func serve(dir,port,restore string,lan bool,confirm confirmMigration,desktop des
  }
  srv:=newServer(localOnly(local))
  stopped:=make(chan error,1)
- go func(){stopped<-srv.Serve(listener)}()
- // Only the native window owns the desktop lifetime. Page refreshes,
- // browser tabs and paired phones are independent HTTP clients.
- var closed chan error
- if desktop!=nil {
-  closed=make(chan error,1)
-  go func(){closed<-desktop(ctx,"http://"+listener.Addr().String())}()
- }
+ go func(){
+  stopped<-srv.Serve(listener)
+  stop()
+ }()
+ // go-webview2 initializes COM on the startup thread. Keep that thread
+ // pumping window messages while the server handles requests separately.
  var result error
- select {
- case result=<-stopped:
- case result=<-closed:
-  closed=nil
- case <-quit:
+ if desktop!=nil {
+  result=desktop(ctx,"http://"+listener.Addr().String(),local)
+ } else {
+  <-ctx.Done()
  }
  stop()
  shutdown,cancel:=context.WithTimeout(context.Background(),3*time.Second)
@@ -123,14 +127,7 @@ func serve(dir,port,restore string,lan bool,confirm confirmMigration,desktop des
   log.Printf("Local shutdown: %v",err)
   srv.Close()
  }
- if closed!=nil {
-  select {
-  case err:=<-closed:
-   if result==nil {result=err}
-  case <-shutdown.Done():
-   log.Printf("Window shutdown: %v",shutdown.Err())
-  }
- }
+ if err:=<-stopped;err!=http.ErrServerClosed && result==nil {result=err}
  return result
 }
 

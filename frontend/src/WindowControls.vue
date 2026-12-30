@@ -4,7 +4,6 @@ import {onMounted,onUnmounted,ref} from 'vue'
 const props=defineProps<{
   dialog: HTMLDialogElement|null
   host: {
-    postMessage:(message:string)=>void
     addEventListener:(event:'message',callback:(e:MessageEvent)=>void)=>void
     removeEventListener:(event:'message',callback:(e:MessageEvent)=>void)=>void
   }
@@ -13,8 +12,17 @@ const maximized=ref(false)
 function state(e:MessageEvent) {
   maximized.value=e.data==='maximized'
 }
-function send(command:string) {
-  props.host.postMessage(command)
+const key=new URLSearchParams(location.hash.slice(1)).get('window')
+const failed=ref(false)
+async function send(command:string) {
+  try {
+    const response=await fetch('/api/window/'+command,{
+      method:'POST', headers:{'X-EmbedStock-Window':key || ''}, signal:AbortSignal.timeout(3000)
+    })
+    failed.value=!response.ok
+  } catch {
+    failed.value=true
+  }
 }
 function draggable(e:MouseEvent) {
   return e.button===0 && e.target instanceof Element &&
@@ -51,6 +59,7 @@ onUnmounted(()=>{
 <template>
   <Teleport :to="dialog || 'body'" :disabled="!dialog">
     <div class="window-controls">
+      <span v-if="failed" role="alert">窗口操作失败，可按 Alt+F4 退出</span>
       <button aria-label="最小化" title="最小化" @click="send('minimize')">
         <svg viewBox="0 0 16 16"><path d="M2 8.5h12"/></svg>
       </button>
@@ -74,6 +83,7 @@ onUnmounted(()=>{
 
 <style scoped>
 .window-controls { position:fixed; top:0; right:0; display:flex; z-index:5; background:var(--surface) }
+.window-controls span { position:absolute; right:0; top:100%; padding:8px; white-space:nowrap; color:var(--ink); background:var(--surface); border:1px solid var(--line) }
 .window-controls button { background:transparent; color:var(--muted); border:0; border-radius:0; width:42px; height:38px; padding:0 }
 .window-controls button:hover { color:var(--ink); background:var(--line) }
 .window-controls button:last-child:hover { color:white; background:#c42b1c }
