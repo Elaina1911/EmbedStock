@@ -19,7 +19,7 @@ func TestLocalOnly(t *testing.T){
 func TestQuit(t *testing.T){
  dir:=t.TempDir();port:=freePort(t)
  stopped:=make(chan error,1)
- go func(){stopped<-serve(dir,port,"",false,nil)}()
+ go func(){stopped<-serve(dir,port,"",false,nil,nil)}()
  client:=&http.Client{Timeout:2*time.Second}
  addr:="http://127.0.0.1:"+port
  var resp *http.Response

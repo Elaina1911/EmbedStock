@@ -12,7 +12,6 @@ import (
  "net/http"
  "net"
  "os"
- "os/exec"
  "path/filepath"
  "runtime"
  "time"
@@ -33,10 +32,13 @@ func main(){
  lan:=flag.Bool("lan",false,"turn on phone access for paired devices on the private LAN and print the pairing link")
  restore:=flag.String("restore","","restore snapshot before starting; existing database must be absent")
  interactive:=flag.Bool("interactive",len(os.Args)==1,"show startup dialogs on Windows")
+ window:=flag.Bool("window",runtime.GOOS=="windows" && len(os.Args)==1,"run until the Windows desktop window is closed")
  flag.Parse()
  var confirm confirmMigration
  if runtime.GOOS=="windows" && *interactive {confirm=askMigration}
- if err:=serve(*dir,*port,*restore,*lan,confirm);err!=nil{
+ var desktop desktopWindow
+ if *window {desktop=runWindow}
+ if err:=serve(*dir,*port,*restore,*lan,confirm,desktop);err!=nil{
   if err==errCancelled{return}
   log.Print(err)
   // Without a console the message would be lost, so always show it.
@@ -45,12 +47,14 @@ func main(){
  }
 }
 
-func serve(dir,port,restore string,lan bool,confirm confirmMigration)error{
+type desktopWindow func(context.Context,string) error
+
+func serve(dir,port,restore string,lan bool,confirm confirmMigration,desktop desktopWindow)error{
  // The loopback port doubles as the single-instance lock. Take it before
  // touching any data, and keep it for the life of the process.
  addr:=net.JoinHostPort("127.0.0.1",port)
  listener,e:=net.Listen("tcp4",addr)
- if e!=nil {return fmt.Errorf("无法监听 %s。请检查是否已启动 EmbedStock，或端口被其他程序占用。\n%w",addr,e)}
+ if e!=nil {return fmt.Errorf("无法监听 %s。若已打开 EmbedStock，请切换到已有窗口。若旧版还在运行，请在旧版页面左下角点击“退出程序”。也可能是其他程序占用了该端口。\n%w",addr,e)}
  defer listener.Close()
  legacy:=""
  if dir=="" {
@@ -70,7 +74,10 @@ func serve(dir,port,restore string,lan bool,confirm confirmMigration)error{
  app.Handle("/",http.FileServer(http.FS(web)))
  access,e:=openPhoneAccess(dir,port,app,lanAddresses);if e!=nil {return e}
  if lan {if e=access.set(true);e!=nil {return e}}
- go access.watch()
+ defer access.close()
+ ctx,stop:=context.WithCancel(context.Background())
+ defer stop()
+ go access.watch(ctx)
  // Quitting exists only on the loopback listener: phones cannot stop the
  // program, and the request must not arrive from another website.
  quit:=make(chan struct{},1)
@@ -92,27 +99,39 @@ func serve(dir,port,restore string,lan bool,confirm confirmMigration)error{
  } else if status.Enabled {
   log.Printf("Phone access is on for paired devices (%d private network address(es))",len(status.Links))
  }
- // Double-click launch only. Never open a browser for a configured server
- // or before we own the port (another process might be listening).
- if runtime.GOOS=="windows" && len(os.Args)==1 {
-  go func(){
-   if err:=exec.Command("rundll32.exe","url.dll,FileProtocolHandler","http://"+addr).Run();err!=nil{
-    log.Printf("Open http://%s in your browser (%v)",addr,err)
-   }
-  }()
- }
  srv:=newServer(localOnly(local))
  stopped:=make(chan error,1)
  go func(){stopped<-srv.Serve(listener)}()
- select {
- case err:=<-stopped:
-  return err
- case <-quit:
-  ctx,cancel:=context.WithTimeout(context.Background(),3*time.Second)
-  defer cancel()
-  srv.Shutdown(ctx)
-  return nil
+ // Only the native window owns the desktop lifetime. Page refreshes,
+ // browser tabs and paired phones are independent HTTP clients.
+ var closed chan error
+ if desktop!=nil {
+  closed=make(chan error,1)
+  go func(){closed<-desktop(ctx,"http://"+listener.Addr().String())}()
  }
+ var result error
+ select {
+ case result=<-stopped:
+ case result=<-closed:
+  closed=nil
+ case <-quit:
+ }
+ stop()
+ shutdown,cancel:=context.WithTimeout(context.Background(),3*time.Second)
+ defer cancel()
+ if err:=srv.Shutdown(shutdown);err!=nil {
+  log.Printf("Local shutdown: %v",err)
+  srv.Close()
+ }
+ if closed!=nil {
+  select {
+  case err:=<-closed:
+   if result==nil {result=err}
+  case <-shutdown.Done():
+   log.Printf("Window shutdown: %v",shutdown.Err())
+  }
+ }
+ return result
 }
 
 func restoreSnapshot(source,dest string) error{

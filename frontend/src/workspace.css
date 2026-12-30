@@ -305,6 +305,25 @@ form+form { margin-top:24px; padding-top:22px; border-top:1px solid var(--line) 
   .utilities button,.utilities a { padding-inline:7px }
   .catalog .heading { gap:6px }
 }
+.desktop:not(.exited) main { margin:0; border:0; border-radius:0; box-shadow:none }
+.desktop .brand,.desktop .heading,.desktop .drawer-head { user-select:none }
+.desktop .heading { padding-right:140px; background:var(--surface); position:sticky; top:0; z-index:1 }
+.desktop .drawer { padding-top:46px }
+.desktop .content>.toast { margin:8px 140px 8px 14px }
+.desktop .heading .search { min-width:140px }
+.desktop .window-controls button { -webkit-app-region:no-drag }
+@media(min-width:960px) and (min-height:520px) {
+  .desktop .content:has(.browser) { height:100dvh }
+}
+@media(max-width:1210px) {
+  .desktop .view-switch span,.desktop .search kbd { display:none }
+}
+@media(max-width:880px) {
+  .desktop .utilities { right:130px }
+  .desktop .window-controls { background:var(--bg) }
+  .desktop .heading { padding-right:14px; position:static }
+  .desktop aside { position:sticky; top:0; z-index:3 }
+}
 @keyframes reveal { from { opacity:0; transform:translateY(5px) } }
 @keyframes slide { from { transform:translateX(100%) } }
 @keyframes fade { from { opacity:0 } }
