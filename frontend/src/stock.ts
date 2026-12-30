@@ -20,15 +20,27 @@ export function groupStock(rows:Stock[]) {
   return groups
 }
 
-export function summary(rows:Stock[]) {
-  if (!rows.length || rows[0].mode === 'empty') return '已用完'
+export function stockCount(rows:Stock[]) {
   let total = BigInt(0), unknown = 0, approximate = false
   for (const row of rows) {
+    if (row.mode==='empty') continue
     if (row.quantity === null) unknown++
     else total += BigInt(row.quantity)
     if (row.mode === 'estimated') approximate = true
   }
+  return {total,unknown,approximate}
+}
+
+export function summary(rows:Stock[]) {
+  if (!rows.length || rows[0].mode === 'empty') return '已用完'
+  const {total,unknown,approximate} = stockCount(rows)
   if (unknown === rows.length) return rows.length + ' 处有库存，数量未记'
   const count = (approximate ? '约 ' : '') + total + ' ' + rows[0].unit
   return unknown ? '已计 ' + count + '，另有 ' + unknown + ' 处未计数' : '合计 ' + count.trim()
+}
+
+export type PositionAction = 'edit'|'use'|'move'
+export function positionCount(row:Stock) {
+  if (row.quantity===null) return '有库存'
+  return ((row.mode==='estimated'?'约 ':'')+row.quantity+' '+row.unit).trim()
 }

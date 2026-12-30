@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  ArrowRightLeft, Boxes, Box, CheckCircle2, ChevronRight, Download, MapPin,
-  Moon, Package, Pencil, Plus, QrCode, Search, Sparkles, Sun, X, ArrowUpDown,
-  ArrowDown, ArrowUp, FileSpreadsheet, Archive, Trash2, LoaderCircle, Smartphone, Power
+  Layers3, ListTree, Box, PanelRight, Folder, ListFilter, SlidersHorizontal, ListChecks, CheckCircle2, ChevronRight, Download, MapPin,
+  Moon, Package, Pencil, Plus, QrCode, Search, Sparkles, Sun, X,
+  Archive, Trash2, LoaderCircle, Smartphone, Power
 } from 'lucide-vue-next'
 import BoxLabel from './BoxLabel.vue'
 import PhotoPicker from './PhotoPicker.vue'
 import PhoneAccess from './PhoneAccess.vue'
-import {groupStock, snapshot, summary, type Stock} from './stock'
+import InventoryList from './InventoryList.vue'
+import {groupStock, snapshot, summary, positionCount, type Stock, type PositionAction} from './stock'
 
 type Location = {id:number; code:string; name:string; notes:string; parent_id:number|null}
-const panels = {add:'快速录入', box:'创建收纳盒', move:'库存转移', edit:'物品详情', boxEdit:'编辑收纳盒', qr:'二维码标签', phone:'手机访问', restock:'补货', use:'取用'}
+const panels = {add:'快速录入', box:'创建收纳盒', move:'库存转移', edit:'物品详情', boxEdit:'编辑收纳盒', qr:'二维码标签', phone:'手机访问', restock:'补货', use:'取用',pick:'选择位置'}
 const panel = ref<keyof typeof panels | ''>('')
 const page = ref<'items'|'boxes'|'ai'>('items')
 const dark = ref(localStorage.getItem('theme') === 'dark')
@@ -20,17 +21,50 @@ const dialog = ref<HTMLDialogElement|null>(null)
 const locations = ref<Location[]>([])
 const rows = ref<Stock[]>([])
 const scope = ref<'stock'|'all'|'empty'>('stock')
-const summaries = computed(() => {
-  const result = new Map<number,string>()
-  for (const [id,group] of groupStock(rows.value)) {
-    if (group.length>1) result.set(id,(query.value.trim()?'匹配 ':'')+group.length+' 处 · '+summary(group))
+const inventory = ref<InstanceType<typeof InventoryList>>()
+const split = ref(false)
+const selecting = ref(false)
+const sortOptions = {name:'物品名称',model:'型号',category:'分类',code:'位置',quantity:'数量'}
+const sortKey = ref<keyof typeof sortOptions>('name')
+const descending = ref(false)
+const grouped = ref(true)
+const filterMenu = ref<HTMLDetailsElement>()
+const viewMenu = ref<HTMLDetailsElement>()
+function dismissMenus(e:Event) {
+  for (const menu of [filterMenu.value,viewMenu.value]) {
+    if (menu?.open && !menu.contains(e.target as Node)) menu.open=false
   }
-  return result
+}
+function closeMenu(menu?:HTMLDetailsElement) {
+  if (!menu) return
+  menu.open=false
+  menu.querySelector('summary')?.focus()
+}
+onMounted(()=>{
+  document.addEventListener('pointerdown',dismissMenus)
+  document.addEventListener('focusin',dismissMenus)
 })
-const selected = ref(new Set<string>())
+onUnmounted(()=>{
+  document.removeEventListener('pointerdown',dismissMenus)
+  document.removeEventListener('focusin',dismissMenus)
+})
+const wideScreen = window.matchMedia('(min-width: 960px)')
+const wide = ref(wideScreen.matches)
+const preview = ref(localStorage.getItem('preview')!=='hidden')
+function updateWidth() { wide.value = wideScreen.matches }
+function togglePreview() {
+  preview.value = !preview.value
+  localStorage.setItem('preview',preview.value?'visible':'hidden')
+}
+onMounted(()=>wideScreen.addEventListener('change',updateWidth))
+onUnmounted(()=>wideScreen.removeEventListener('change',updateWidth))
+const pickAction = ref<'use'|'move'>('use')
+const pickLabels = {use:'取用',move:'转移'}
+const choices = ref<Stock[]>([])
 const query = ref(''), category = ref('')
 const initial = new URLSearchParams(location.search).getAll('location')
 const filter = ref(initial.length ? (initial.length === 1 && initial[0] || 'invalid') : '')
+const filterCount = computed(()=>Number(!!category.value)+Number(!!filter.value || scope.value!=='stock'))
 const current = computed(() => locations.value.find(l => String(l.id) === filter.value))
 const title = computed(() => page.value === 'boxes' ? '收纳位置' : page.value === 'ai' ? 'AI 协作'
   : current.value ? boxTitle(current.value) : filter.value ? '位置不可用' : '全部物品')
@@ -51,6 +85,8 @@ const names = ref(''), target = ref<number|null>(null), count = ref<number|''>('
 const entries = computed(() => names.value.split('\n').map(n => n.trim()).filter(Boolean))
 const moving = ref<Stock|null>(null), destination = ref<number|null>(null), moveAmount = ref<number|''>('')
 const editing = ref<Stock|null>(null)
+const editPositions = ref<Stock[]>([])
+const hasSource = ref(false)
 const original = ref<Stock|null>(null)
 const candidates = ref<Stock[][]>([])
 const checkingNames = ref(false)
@@ -69,15 +105,13 @@ const newPhoto = ref(''), editPhoto = ref(''), processing = ref(false)
 const singleOnly = computed(() => count.value !== '' || !!newPhoto.value)
 const box = ref<Location>({id:0,code:'',name:'',notes:'',parent_id:null})
 const continueAdding = ref(false)
-const sortOptions = {name:'物品名称',category:'分类',code:'存放位置',quantity:'数量'}
-const sortKey = ref<keyof typeof sortOptions>('name'), descending = ref(false)
-const collator = new Intl.Collator('zh-CN',{numeric:true})
-const categories = computed(() => [...new Set(rows.value.map(s => s.category).filter(Boolean))].sort())
-const visible = computed(() => rows.value.filter(s => !category.value || s.category === category.value).sort((a,b) => {
-  const key = sortKey.value
-  const result = key === 'quantity' ? (a.quantity ?? -1) - (b.quantity ?? -1) : collator.compare(a[key], b[key])
-  return descending.value ? -result : result
-}))
+const categories = computed(() => {
+  const values = new Set(rows.value.map(s=>s.category).filter(Boolean))
+  if (category.value) values.add(category.value)
+  return [...values].sort()
+})
+const visible = computed(() => category.value ? rows.value.filter(s=>s.category===category.value) : rows.value)
+const itemCount = computed(() => new Set(visible.value.map(s=>s.id)).size)
 const byId = computed(() => new Map(locations.value.map(l => [l.id,l])))
 function boxTitle(l:Location) { return [l.code,l.name].filter(Boolean).join(' · ') }
 function ancestors(l:Location) {
@@ -90,9 +124,24 @@ function ancestors(l:Location) {
   return parents
 }
 const parents = computed(() => locations.value.filter(l => l.id !== box.value.id && !ancestors(l).some(p => p.id === box.value.id)))
-function sortBy(key:typeof sortKey.value) {
-  descending.value = sortKey.value === key && !descending.value
-  sortKey.value = key
+function pick(action:PositionAction, group:Stock[]) {
+  if (action==='edit') {
+    editPositions.value = group
+    hasSource.value = group.length===1
+    return edit(group[0])
+  }
+  if (group.length>1) {
+    pickAction.value = action
+    choices.value = group
+    panel.value = 'pick'
+    return
+  }
+  const [s] = group
+  if (action==='use') return useStock(s)
+  moving.value = s
+  destination.value = null
+  moveAmount.value = ''
+  panel.value = 'move'
 }
 function toggleTheme() {
   dark.value = !dark.value
@@ -104,7 +153,9 @@ function focusSearch() {
   nextTick(() => searchInput.value?.focus())
 }
 function keydown(e:KeyboardEvent) {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+  if (panel.value || e.isComposing) return
+  const slash = e.key==='/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)
+  if (slash || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) {
     e.preventDefault()
     focusSearch()
   }
@@ -123,27 +174,6 @@ watch(panel, async value => {
   dialog.value?.showModal()
   dialog.value?.querySelector<HTMLElement>('[data-focus]')?.focus()
 })
-function rowKey(s:Stock) { return s.id + ':' + s.location_id }
-function toggleAll() {
-  selected.value = selected.value.size === visible.value.length ? new Set() : new Set(visible.value.map(rowKey))
-}
-function exportSelected() {
-  const list = visible.value.filter(s => selected.value.has(rowKey(s)))
-  function cell(value:unknown) {
-    let s = String(value ?? '')
-    if (/^\s*[=+@\-]|^[\t\r\n]/.test(s)) s = "'" + s
-    return '"' + s.replaceAll('"','""') + '"'
-  }
-  const csv = [['名称','型号','分类','位置','数量','数量模式','单位'],
-    ...list.map(s => [s.name,s.model,s.category,s.code,s.quantity,s.mode,s.unit])]
-    .map(row => row.map(cell).join(',')).join('\r\n')
-  const url = URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = 'EmbedStock-selection.csv'
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url),1000)
-}
 function browse(id = '') {
   page.value = 'items'
   query.value = category.value = ''
@@ -212,8 +242,6 @@ async function search() {
     const result = await api('search?' + new URLSearchParams({q:query.value,location:filter.value,scope:filter.value?'stock':scope.value}))
     if (ticket !== sequence) return
     rows.value = result
-    selected.value.clear()
-    if (!categories.value.includes(category.value)) category.value = ''
   } catch(e) {
     if (ticket === sequence) { rows.value = []; searchError.value = explain(e) }
   } finally {
@@ -246,11 +274,10 @@ watch(filter, value => {
   history.replaceState(null,'',url)
 })
 watch([query,filter,scope], () => {
-  category.value = ''
-  selected.value.clear()
+  selecting.value = false
   search()
 })
-watch(category, () => selected.value.clear())
+watch([category,split,page],()=>{selecting.value=false})
 watch([panel,entries], ([active,list],_,cleanup) => {
   candidates.value = []
   suggestionError.value = ''
@@ -311,6 +338,15 @@ function edit(s:Stock) {
   original.value = s
   editing.value = {...s}
   panel.value = 'edit'
+}
+function selectSource(s:Stock) {
+  const item = editing.value!, saved = original.value!
+  if (hasSource.value && (item.mode!==saved.mode || item.quantity!==saved.quantity)
+    && !confirm('切换位置会放弃尚未保存的数量，继续吗？')) return
+  Object.assign(item,{location_id:s.location_id,code:s.code,...snapshot(s)})
+  original.value = s
+  hasSource.value = true
+  notice.value = error.value = ''
 }
 function useStock(s:Stock) {
   adjusting.value = s
@@ -392,11 +428,14 @@ function saveItem() {
   })
 }
 function saveQuantity() {
+  if (!hasSource.value) return
   return run(async () => {
     const s = editing.value!
     const next = {...s,quantity:s.mode==='presence' ? null : s.quantity}
     await api('stock',{item_id:s.id,location_id:s.location_id,...snapshot(next),previous:snapshot(original.value!)},'PUT')
     original.value = next
+    s.quantity = next.quantity
+    editPositions.value = editPositions.value.map(p=>p.location_id===next.location_id?next:p)
     notice.value = '库存数量已保存'
     await search()
   })
@@ -440,7 +479,11 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
 <template>
 <div class="app" :class="{dark,exited}">
   <aside v-if="!exited">
-    <div class="brand"><span><Boxes :size="25"/></span>EmbedStock</div>
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="32" height="32" fill="currentColor" aria-hidden="true">
+        <path d="M2 8 16 1l14 7-14 7z"/><path opacity=".72" d="m2 12 14 7 14-7v5l-14 7L2 17z"/><path d="m2 21 14 7 14-7v4l-14 7L2 25z"/>
+      </svg>EmbedStock
+    </div>
     <nav>
       <button :class="{active:page==='items'&&!filter}" @click="page='items';filter='';category=''"><Package/>全部物品</button>
       <button :class="{active:page==='boxes'}" @click="page='boxes'"><Archive/>收纳位置</button>
@@ -449,7 +492,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
     <div class="group">收纳盒 <button class="icon" aria-label="创建收纳盒" title="创建收纳盒" @click="createBox()"><Plus/></button></div>
     <div class="boxes">
       <button v-for="l in locations" :key="l.id" :class="{active:page==='items'&&current===l}" @click="browse(String(l.id))">
-        <Box/><span>{{l.code}} {{l.name}}</span>
+        <Folder/><span v-if="l.name">{{l.name}}</span><b>{{l.code}}</b>
       </button>
       <small v-if="ready&&!locations.length">创建后可在这里快速切换</small>
     </div>
@@ -465,10 +508,6 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
     </div>
   </aside>
   <main>
-    <header v-if="!exited">
-      <span>工作空间</span><ChevronRight/><strong>{{title}}</strong>
-      <button @click="focusSearch"><Search/>快速搜索 <kbd>Ctrl K</kbd></button>
-    </header>
     <div class="content">
       <div v-if="exited" class="empty card exit-card">
         <Power/><h2>EmbedStock 已退出</h2>
@@ -482,9 +521,9 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
       <div v-if="!ready" class="empty">
         <LoaderCircle v-if="busy" class="spin"/><button v-else @click="run(load)">重新连接</button>
       </div>
-      <section v-else :key="page" class="page">
+      <section v-else :key="page" class="page" :class="{catalog:page==='items'}">
         <div class="heading">
-          <div>
+          <div class="page-title">
             <h1>{{title}}</h1>
             <p v-if="page==='items' && current">
               <span v-for="parent in ancestors(current)" :key="parent.id">{{boxTitle(parent)}} / </span>{{current.code}}
@@ -492,9 +531,20 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
             </p>
             <p v-else-if="page==='boxes'">{{locations.length}} 个收纳盒 · 按实际摆放位置组织器件</p>
             <p v-else-if="page==='ai'">使用 JSON 任务包补充器件资料</p>
-            <p v-else-if="!filter">{{locations.length}} 个收纳盒 · {{visible.length}} 条记录</p>
+            <span v-else-if="!filter" class="item-total">{{itemCount}}</span>
+          </div>
+          <div v-if="page==='items'&&(!filter||current)&&(locations.length||scope!=='stock')" class="view-switch" aria-label="显示方式" role="group">
+            <button title="按物品汇总" aria-label="按物品汇总" :aria-pressed="!split" @click="split=false"><Layers3/><span>按物品</span></button>
+            <button title="按位置展开" aria-label="按位置展开" :aria-pressed="split" @click="split=true"><ListTree/><span>按位置</span></button>
+          </div>
+          <div v-if="page==='items'&&(!filter||current)&&(locations.length||scope!=='stock')" class="search">
+            <Search/><input ref="searchInput" v-model="query" placeholder="搜索名称、型号、标签或位置" aria-label="搜索物品"
+              @keydown.down.prevent="!searching&&inventory?.focusFirst()" @keydown.esc="query=''">
+            <kbd v-if="!query">Ctrl K</kbd>
+            <button v-if="query" class="icon" aria-label="清空搜索" @click="query='';focusSearch()"><X/></button>
           </div>
           <div class="actions" v-if="page==='items' && locations.length && (!filter||current)">
+            <button v-if="wide" class="icon preview-toggle" :aria-pressed="preview" :title="preview?'收起预览':'显示预览'" aria-label="物品预览" @click="togglePreview"><PanelRight/></button>
             <button v-if="current" class="icon" title="二维码标签" aria-label="二维码标签" @click="box=current;openAccess('qr')"><QrCode/></button>
             <button class="primary" @click="add"><Plus/>添加物品</button>
           </div>
@@ -504,11 +554,24 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           <MapPin/><h2>找不到这个收纳盒</h2><p>请检查标签是否有效，或确认当前打开的是原库存数据库。</p>
           <button @click="browse()">查看全部物品</button>
         </div>
-        <div v-else-if="!locations.length && (page==='boxes'||(page==='items'&&scope==='stock'))" class="welcome card">
-          <div class="illustration" aria-hidden="true">
-            <div class="bin"><i></i><i></i><i></i><i></i></div>
-            <span><MapPin :size="24"/> A01</span>
-          </div>
+        <div v-else-if="!locations.length && (page==='boxes'||(page==='items'&&scope==='stock'))" class="welcome">
+          <svg viewBox="0 0 220 156" class="cabinet" aria-hidden="true">
+            <defs>
+              <linearGradient id="drawer" x2=".15" y2="1"><stop stop-color="#f7f9fd"/><stop offset="1" stop-color="#d9dfe8"/></linearGradient>
+              <linearGradient id="casing" x2=".9" y2=".7"><stop stop-color="#a6afbe"/><stop offset="1" stop-color="#747f92"/></linearGradient>
+            </defs>
+            <path d="m30 37 54-25 106 12-54 26z" fill="#e5e9f1"/>
+            <path d="m136 50 54-26v85l-54 26z" fill="url(#casing)"/>
+            <g transform="matrix(1 .12 0 1 30 37)">
+              <rect width="106" height="85" rx="3" fill="#96a1b3"/>
+              <g v-for="n in 6" :key="n" :transform="'translate('+(4+(n-1)%2*50)+' '+(4+Math.floor((n-1)/2)*26)+')'">
+                <rect width="48" height="24" rx="2" :fill="n===1?'#526ddb':'url(#drawer)'"/>
+                <rect x="11" y="5" width="26" height="10" rx="1" fill="white"/>
+                <text x="24" y="13" text-anchor="middle" fill="#474e5e" font-family="monospace" font-size="9">A0{{n}}</text>
+                <path d="M14 19h20" stroke="#657388" stroke-width="2"/>
+              </g>
+            </g>
+          </svg>
           <h2>从一个收纳盒开始</h2>
           <p>给手边的抽屉或零件盒一个编号，再粘贴器件清单。<br>数量可以稍后补充。</p>
           <button class="primary" @click="createBox(true)"><Plus/>创建并录入物品</button>
@@ -516,56 +579,38 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
         </div>
         <template v-else-if="page==='items'">
           <div class="toolbar">
-            <div class="search">
-              <Search/><input ref="searchInput" v-model="query" placeholder="搜索名称、型号、标签或位置" aria-label="搜索物品">
-              <button v-if="query" class="icon" aria-label="清空搜索" @click="query='';focusSearch()"><X/></button>
+            <details ref="filterMenu" class="menu" @keydown.esc.prevent="closeMenu(filterMenu)">
+              <summary><ListFilter/>筛选 <b v-if="filterCount">{{filterCount}}</b></summary>
+              <div class="popover">
+                <label>分类<select v-model="category" aria-label="分类"><option value="">全部分类</option><option v-for="c in categories" :key="c">{{c}}</option></select></label>
+                <label v-if="!filter">库存状态<select v-model="scope" aria-label="库存状态">
+                  <option value="stock">有库存</option><option value="all">全部状态</option><option value="empty">已用完</option>
+                </select></label>
+                <label v-if="filter||scope!=='empty'">位置<select v-model="filter" aria-label="位置"><option value="">全部位置</option><option v-for="l in locations" :key="l.id" :value="String(l.id)">{{boxTitle(l)}}</option></select></label>
+                <div class="menu-actions"><button @click="category='';filter='';scope='stock'">重置筛选</button><button class="primary" @click="closeMenu(filterMenu)">完成</button></div>
+              </div>
+            </details>
+            <div class="applied-filters">
+              <button v-if="category" @click="category=''">{{category}}<X/></button>
+              <button v-if="!filter&&scope!=='stock'" @click="scope='stock'">{{scope==='empty'?'已用完':'全部状态'}}<X/></button>
+              <button v-if="filter" @click="filter=''">{{current?.code}}<X/></button>
             </div>
-            <select v-model="category" aria-label="分类"><option value="">全部分类</option><option v-for="c in categories" :key="c">{{c}}</option></select>
-            <select v-if="!filter" v-model="scope" aria-label="库存状态">
-              <option value="stock">有库存</option><option value="all">全部状态</option><option value="empty">已用完</option>
-            </select>
-            <select v-if="filter||scope!=='empty'" v-model="filter" aria-label="位置"><option value="">全部位置</option><option v-for="l in locations" :key="l.id" :value="String(l.id)">{{boxTitle(l)}}</option></select>
-          </div>
-          <div v-if="selected.size" class="selection">
-            已选 {{selected.size}} 项
-            <button @click="exportSelected"><FileSpreadsheet/>导出所选 CSV</button>
-            <button class="icon" aria-label="取消选择" @click="selected.clear()"><X/></button>
+            <button class="select-mode" :aria-pressed="selecting" :disabled="!visible.length" @click="selecting=!selecting"><ListChecks/>{{selecting?'取消选择':'选择'}}</button>
+            <details ref="viewMenu" class="menu display-menu" @keydown.esc.prevent="closeMenu(viewMenu)">
+              <summary><SlidersHorizontal/>显示</summary>
+              <div class="popover">
+                <label>排序依据<select v-model="sortKey"><option v-for="(label,key) in sortOptions" :key="key" :value="key">{{label}}</option></select></label>
+                <label>排序方向<select v-model="descending"><option :value="false">升序</option><option :value="true">降序</option></select></label>
+                <label>分组<select v-model="grouped" aria-label="分组"><option :value="true">数量模式</option><option :value="false">不分组</option></select></label>
+              </div>
+            </details>
           </div>
           <div v-if="searchError" role="alert" class="error">{{searchError}} <button @click="search">重试</button></div>
-          <div v-else class="table-wrap card" :aria-busy="searching">
-            <table v-if="visible.length">
-              <thead><tr>
-                <th class="check"><input type="checkbox" aria-label="全选" :checked="selected.size===visible.length" :indeterminate="selected.size>0&&selected.size<visible.length" @change="toggleAll"></th>
-                <th v-for="(label,key) in sortOptions" :key="key">
-                  <button class="sort" @click="sortBy(key)">{{label}}
-                    <ArrowUpDown v-if="sortKey!==key"/><ArrowDown v-else-if="descending"/><ArrowUp v-else/>
-                  </button>
-                </th>
-                <th>操作</th>
-              </tr></thead>
-              <tbody><tr v-for="s in visible" :key="rowKey(s)">
-                <td class="check"><input v-model="selected" type="checkbox" aria-label="选择物品" :value="rowKey(s)"></td>
-                <td class="item"><button @click="edit(s)">
-                  <img v-if="s.photo_id" class="item-icon" :src="'/api/photos/'+s.photo_id+'?thumb=1'" loading="lazy" alt="">
-                  <span v-else class="item-icon"><Package/></span>
-                  <span>{{s.name}}<small v-if="s.model">{{s.model}}</small>
-                    <small v-if="summaries.has(s.id)" class="summary">{{summaries.get(s.id)}}</small>
-                  </span>
-                </button></td>
-                <td class="category">{{s.category||'—'}}</td>
-                <td class="place"><button v-if="s.location_id" :title="byId.get(s.location_id)?.name" @click="browse(String(s.location_id))"><MapPin/>{{s.code}}</button><small v-else>未存放</small></td>
-                <td class="quantity"><small v-if="s.mode==='empty'">已用完</small><span v-else-if="s.quantity===null" class="present">有库存</span>
-                  <strong v-else>{{s.mode==='estimated'?'约 ':''}}{{s.quantity}} {{s.unit}}</strong>
-                </td>
-                <td class="tools"><div class="actions">
-                  <button v-if="s.location_id" class="quick" @click="useStock(s)">{{s.mode==='presence'?'用完':'取用'}}</button>
-                  <button class="quick" :disabled="busy" @click="restock(s)">{{locations.length?'补货':'先建盒'}}</button>
-                  <button class="icon" aria-label="编辑" title="编辑" @click="edit(s)"><Pencil/></button>
-                  <button v-if="s.location_id" class="icon" aria-label="转移" title="转移" @click="moving=s;destination=null;moveAmount='';panel='move'"><ArrowRightLeft/></button>
-                </div></td>
-              </tr></tbody>
-            </table>
-            <div v-else class="empty">
+          <div v-else :aria-busy="searching">
+            <InventoryList v-if="visible.length" ref="inventory" :preview="wide&&preview" :rows="visible" :boxes="byId" :split="split"
+              :selecting="selecting" :grouped="grouped" :sort-key="sortKey" :descending="descending" :filtered="!!query.trim()" :busy="busy||searching"
+              @pick="pick" @browse="browse" @restock="restock($event)" @search="focusSearch"/>
+            <div v-else class="empty card">
               <LoaderCircle v-if="searching" class="spin"/>
               <template v-else-if="query||category">
                 <Search/><h2>没有匹配的物品</h2><button @click="browse()">清除全部筛选</button>
@@ -581,7 +626,6 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
               </template>
             </div>
           </div>
-          <footer v-if="visible.length">共 {{visible.length}} 条记录</footer>
         </template>
         <div v-else-if="page==='boxes'" class="box-grid">
           <article class="card" v-for="l in locations" :key="l.id">
@@ -619,6 +663,13 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
       </div>
       <div v-if="error||notice" :key="error||notice" class="toast" :class="{error}" :role="error?'alert':'status'">
         <CheckCircle2 v-if="!error"/>{{error||notice}}
+      </div>
+      <div v-if="panel==='pick'" class="position-picker">
+        <h3>{{choices[0].name}} {{choices[0].model}}</h3>
+        <p>请选择要{{pickLabels[pickAction]}}的库存位置</p>
+        <button v-for="(s,index) in choices" :key="s.location_id" :data-focus="index===0?'':undefined" @click="pick(pickAction,[s])">
+          <MapPin/><b>{{s.code}}</b><span>{{byId.get(s.location_id)?.name}}</span><strong>{{positionCount(s)}}</strong><ChevronRight/>
+        </button>
       </div>
       <BoxLabel v-if="panel==='qr'" :box="box" :lan="lanOrigins"/>
       <PhoneAccess v-if="panel==='phone'&&phone" :state="phone" :busy="busy" @set="setPhone" @refresh="run(loadPhone)"/>
@@ -676,7 +727,14 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           <label>备注<textarea v-model="editing.notes"></textarea></label>
           <button :disabled="busy||!editing.name.trim()">保存物品资料</button>
         </form>
-        <form v-if="editing.location_id" @submit.prevent="saveQuantity">
+        <div v-if="editPositions.length>1" class="edit-positions">
+          <h3>选择位置调整库存</h3>
+          <button v-for="s in editPositions" :key="s.location_id" :disabled="busy"
+            :aria-pressed="hasSource&&editing.location_id===s.location_id" @click="selectSource(s)">
+            <MapPin/>{{s.code}} · {{positionCount(s)}}
+          </button>
+        </div>
+        <form v-if="editing.location_id&&hasSource" @submit.prevent="saveQuantity">
           <h3>{{editing.code}} 的库存</h3>
           <label>数量模式<select v-model="editing.mode">
             <option value="presence">仅记录存在</option><option value="exact">精确数量</option><option value="estimated">估算数量</option>
@@ -685,7 +743,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
           <button class="primary" :disabled="busy">保存数量</button>
           <button type="button" class="danger" :disabled="busy||processing||!!editPhoto" @click="removeStock"><Trash2/>移除此位置库存</button>
         </form>
-        <div v-else class="retired">
+        <div v-else-if="!editing.location_id" class="retired">
           <p>已用完 · 资料和照片会保留，补货时可继续使用。</p>
           <button class="danger" :disabled="busy||processing||!!editPhoto" @click="deleteItem"><Trash2/>永久删除物品</button>
         </div>

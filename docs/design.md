@@ -43,6 +43,16 @@ Stock mutations require a JSON `previous` object containing the observed mode an
 
 Writes compare mode and quantity in the same statement or transaction that applies the change. A mismatch returns HTTP 409 and the UI refreshes without retrying. This protects the observed stock values, not edits to item metadata or intervening changes that return to the same values. After a lost response, reload before submitting again. A foreign key prevents permanent deletion of a stocked item.
 
+## Inventory list
+
+The default list aggregates only the current search results by immutable item ID. A second view shows one row per matching position. The category filter stays active even when a search returns no matches so that narrowing a query cannot silently broaden the category.
+
+Both views separate exact, estimated, partially counted, uncounted and depleted inventory by default. This keeps unknown amounts distinct from zero. Sorting operates within each section, or across all matches with grouping off. Quantity sorting compares known totals. The same ordered rows drive keyboard navigation and export. Checkboxes appear on entering selection mode. Switching views or changing the result set clears the selection. CSV export expands selected items into individual positions, preserving each quantity mode.
+
+At 960 CSS pixels and wider a single preview follows the highlighted result. The preview is derived from the current result set. It has no copy of stock and does not fetch other items' full-size photos. The browser remembers whether to show it. Narrow screens and users who hide the preview keep inline actions. Keyboard navigation follows the visible sort order. Export checkboxes are independent of the highlighted row.
+
+Opening shared details never requires a location. When multiple positions match, the user chooses a source before taking or moving stock and selects a position inside the details panel before editing a quantity. Single-position actions keep the short path. A cover takes precedence over decorative category icons, which never modify inventory data.
+
 ## Phone photos and compatibility
 One optional cover belongs to an item, independent of its stock locations. Native file inputs request the rear camera or an existing picture. Browser canvas re-encoding removes EXIF and bounds the long edge to 1440 pixels. The server validates JPEG dimensions up to 1600 pixels per side before decoding, with a 700 KiB image limit under the 1 MiB JSON cap. The list requests small center crops lazily. Search returns photo_id (0 for none).
 
