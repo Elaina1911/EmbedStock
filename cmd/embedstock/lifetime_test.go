@@ -21,7 +21,7 @@ func TestDesktopLifetime(t *testing.T) {
 			if action == "startup error" {
 				want = failed
 			}
-			window := func(ctx context.Context, url string) error {
+			window := func(ctx context.Context, url string, _ *http.ServeMux) error {
 				if want != nil {
 					return want
 				}
@@ -75,7 +75,7 @@ func TestOccupiedPortDoesNotOpenWindowOrCreateDatabase(t *testing.T) {
 	defer l.Close()
 	_, port, _ := net.SplitHostPort(l.Addr().String())
 	dir := t.TempDir()
-	err = serve(dir, port, "", false, nil, func(context.Context, string) error {
+	err = serve(dir, port, "", false, nil, func(context.Context, string, *http.ServeMux) error {
 		t.Error("opened window on another process's port")
 		return nil
 	})

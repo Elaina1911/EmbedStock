@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -19,9 +20,11 @@ func TestNativeWindow(t *testing.T) {
 	if os.Getenv("EMBEDSTOCK_WINDOW_TEST") != "1" {
 		t.Skip("requires a Windows desktop")
 	}
-	t.Setenv("LOCALAPPDATA", t.TempDir())
+	cache := t.TempDir()
+	t.Setenv("LOCALAPPDATA", cache)
 	ready := make(chan string, 1)
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	local := http.NewServeMux()
+	local.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
 			w.Header().Set("Content-Type", "text/html")
@@ -29,15 +32,18 @@ func TestNativeWindow(t *testing.T) {
 				if (!sessionStorage.seen) { sessionStorage.seen=1; location.reload() }
 				else {
 					let maximized=false
+					const toggle=()=>fetch('/api/window/maximize',{method:'POST',headers:{
+						'X-EmbedStock-Window':new URLSearchParams(location.hash.slice(1)).get('window')
+					}})
 					chrome.webview.addEventListener('message',({data})=>{
 						if(data==='maximized' && !maximized) {
 							maximized=true
-							chrome.webview.postMessage('maximize')
+							toggle()
 						} else if (data==='restored' && maximized) {
 							fetch('/ready?scale='+devicePixelRatio)
 						}
 					})
-					chrome.webview.postMessage('maximize')
+					toggle()
 				}
 			</script>`))
 		case "/ready":
@@ -46,12 +52,15 @@ func TestNativeWindow(t *testing.T) {
 			default:
 			}
 		}
-	}))
+	})
+	s := httptest.NewServer(localOnly(local))
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- runWindow(ctx, s.URL) }()
+	go func() {
+		done <- launchPortable(func(window desktopWindow) error { return window(ctx, s.URL, local) })
+	}()
 	var scale string
 	select {
 	case scale = <-ready:
@@ -60,8 +69,12 @@ func TestNativeWindow(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("window did not load")
 	}
-	name, _ := windows.UTF16PtrFromString("EmbedStock")
-	hwnd := win.FindWindow(name, name)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, _ := windows.UTF16PtrFromString(instanceClass(exe))
+	hwnd := win.FindWindow(name, nil)
 	var pid uint32
 	win.GetWindowThreadProcessId(hwnd, &pid)
 	if int(pid) != os.Getpid() || !win.IsWindowVisible(hwnd) {
@@ -76,6 +89,40 @@ func TestNativeWindow(t *testing.T) {
 	if err != nil || int(ratio*96+0.5) != int(dpi) {
 		t.Errorf("window and WebView2 scales differ")
 	}
+	waitState := func(matches func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for !matches() {
+			if time.Now().After(deadline) {
+				select {
+				case err := <-done:
+					t.Fatalf("window exited early: %v", err)
+				default:
+					t.Fatalf("window state mismatch: minimized=%t maximized=%t", win.IsIconic(hwnd), win.IsZoomed(hwnd))
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	for _, maximized := range []bool{false, true} {
+		t.Logf("testing minimize and relaunch, maximized=%v", maximized)
+		if maximized {
+			win.SendMessage(hwnd, win.WM_SYSCOMMAND, win.SC_MAXIMIZE, 0)
+			waitState(func() bool { return win.IsZoomed(hwnd) })
+		}
+		win.SendMessage(hwnd, win.WM_SYSCOMMAND, win.SC_MINIMIZE, 0)
+		waitState(func() bool { return win.IsIconic(hwnd) })
+		if err := launchPortable(func(desktopWindow) error {
+			t.Error("second launch started a server")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		waitState(func() bool { return !win.IsIconic(hwnd) && win.IsZoomed(hwnd) == maximized })
+		if win.FindWindow(name, nil) != hwnd {
+			t.Fatal("window was replaced")
+		}
+	}
 	if win.PostMessage(hwnd, win.WM_CLOSE, 0, 0) == 0 {
 		t.Fatal("cannot post WM_CLOSE")
 	}
@@ -87,4 +134,11 @@ func TestNativeWindow(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("window did not exit")
 	}
+	// The WebView2 browser is a separate process. Its profile is held
+	// exclusively until it finishes exiting, even after WM_CLOSE returns.
+	lock := filepath.Join(cache, "EmbedStock", "WebView2", "EBWebView", "lockfile")
+	waitState(func() bool {
+		_, err := os.Stat(lock)
+		return os.IsNotExist(err)
+	})
 }
