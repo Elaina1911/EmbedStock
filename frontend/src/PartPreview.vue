@@ -64,8 +64,8 @@ const kind = computed(()=>{
   </div>
 </template>
 <style scoped>
-.part-preview { height:clamp(140px,23vh,220px); display:grid; place-items:center; overflow:hidden; position:relative; border-radius:10px; background:var(--bg); border:1px solid var(--line) }
-.part-preview.illustration { background-image:radial-gradient(circle, color-mix(in srgb,var(--muted) 18%,transparent) .75px, transparent 1px); background-size:12px 12px; padding:0 }
+.part-preview { height:clamp(160px,23vh,240px); display:grid; place-items:center; overflow:hidden; position:relative; border-radius:8px; background:var(--bg); margin-top:16px }
+.part-preview.illustration { height:clamp(120px,17vh,175px); background:linear-gradient(var(--surface),var(--bg)) }
 img,.drawing { width:100%; height:100%; object-fit:contain; position:absolute; inset:0 }
 .drawing,.item-icon { filter:drop-shadow(0 9px 6px #192b3b24) }
 .part-preview .item-icon { background:none; border:0; width:90px; height:90px }

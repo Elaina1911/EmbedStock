@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
-import {ArrowDown, ArrowRightLeft, ArrowUp, ArrowUpDown, FileSpreadsheet, MapPin, Pencil, X} from 'lucide-vue-next'
+import {ArrowRightLeft, FileSpreadsheet, MapPin, Pencil, CircleCheck, CircleDashed, CircleMinus, CircleDot, Boxes} from 'lucide-vue-next'
 import PartPreview from './PartPreview.vue'
 import PartIcon from './PartIcon.vue'
 import {groupStock, positionCount, stockCount, type PositionAction, type Stock} from './stock'
@@ -10,6 +10,10 @@ const props = defineProps<{
   boxes: Map<number,{name:string}>
   preview: boolean
   split: boolean
+  sortKey:'name'|'model'|'category'|'code'|'quantity'
+  descending:boolean
+  grouped:boolean
+  selecting:boolean
   filtered: boolean
   busy: boolean
 }>()
@@ -19,9 +23,14 @@ const emit = defineEmits<{
   browse: [id:string]
   search: []
 }>()
-const headings = {name:'物品名称',model:'型号',category:'分类',code:'位置',quantity:'数量'}
-const sortKey = ref<keyof typeof headings>('name')
-const descending = ref(false)
+const sections = [
+  {mode:'exact',label:'精确数量', icon:CircleCheck},
+  {mode:'estimated',label:'估算数量', icon:CircleDot},
+  {mode:'partial',label:'部分计数', icon:CircleMinus},
+  {mode:'presence',label:'未计数量', icon:CircleDashed},
+  {mode:'empty',label:'已用完', icon:CircleMinus},
+  {mode:'all',label:'全部结果', icon:Boxes}
+] as const
 const collator = new Intl.Collator('zh-CN',{numeric:true})
 const groups = computed(() => {
   const lists = props.split ? props.rows.map(row=>[row]) : [...groupStock(props.rows).values()]
@@ -31,15 +40,29 @@ const groups = computed(() => {
     return {item,positions,key,...stockCount(positions)}
   })
 })
-const sorted = computed(() => [...groups.value].sort((a,b) => {
-  const key = sortKey.value
-  const result = key==='quantity' ? Number(a.total-b.total) : collator.compare(a.item[key],b.item[key])
-  return descending.value ? -result : result
-}))
-function sortBy(key:typeof sortKey.value) {
-  descending.value = sortKey.value===key && !descending.value
-  sortKey.value = key
-}
+const lists = computed(()=>{
+  const buckets = new Map<(typeof sections)[number]['mode'],typeof groups.value>()
+  for (const row of groups.value) {
+    const mode = !props.grouped ? 'all' : row.item.mode==='empty' ? 'empty' :
+      row.unknown===row.positions.length ? 'presence' : row.unknown ? 'partial' : row.approximate ? 'estimated' : 'exact'
+    const bucket = buckets.get(mode)
+    if (bucket) bucket.push(row)
+    else buckets.set(mode,[row])
+  }
+  const key = props.sortKey
+  let start = 0
+  return sections.map(section=>{
+    const items = buckets.get(section.mode) ?? []
+    items.sort((a,b)=>{
+      const result = key==='quantity' ? Number(a.total-b.total) : collator.compare(a.item[key],b.item[key])
+      return props.descending ? -result : result
+    })
+    const list = {items,start,...section}
+    start+=items.length
+    return list
+  }).filter(section=>section.items.length)
+})
+const sorted = computed(()=>lists.value.flatMap(list=>list.items))
 const activeKey = ref('')
 const current = computed(()=>{
   const rows = sorted.value
@@ -48,7 +71,7 @@ const current = computed(()=>{
 })
 watch(current,row=>{ activeKey.value = row?.key || '' },{immediate:true})
 const selected = ref(new Set<string>())
-watch(groups,()=>selected.value.clear())
+watch([groups,()=>props.selecting],()=>selected.value.clear())
 const allSelected = computed(()=>selected.value.size===groups.value.length)
 function toggleAll() {
   selected.value = allSelected.value ? new Set() : new Set(groups.value.map(g=>g.key))
@@ -71,10 +94,15 @@ function exportSelected() {
   setTimeout(() => URL.revokeObjectURL(url),1000)
 }
 
-const table = ref<HTMLTableElement>()
+const table = ref<HTMLDivElement>()
+watch(groups,(rows,previous)=>{
+  if (table.value && (rows.length!==previous.length || rows.some((row,i)=>row.key!==previous[i].key))) {
+    table.value.scrollTop=0
+  }
+})
 function focusRow(index:number) {
   if (index<0) return emit('search')
-  table.value?.tBodies[0]?.rows[index]?.querySelector<HTMLButtonElement>('.item button')?.focus()
+  table.value?.querySelectorAll<HTMLButtonElement>('.item button')[index]?.focus()
 }
 defineExpose({focusFirst:()=>focusRow(0)})
 </script>
@@ -82,42 +110,36 @@ defineExpose({focusFirst:()=>focusRow(0)})
 <template>
   <div class="browser" :class="{inspecting:preview}">
   <div class="results">
-  <div v-if="selected.size" class="selection">
+  <div v-if="selecting" class="selection">
+    <input type="checkbox" aria-label="全选" :checked="allSelected" :indeterminate="selected.size>0&&!allSelected" @change="toggleAll">
     已选 {{selected.size}} {{split?'条记录':'种物品'}}
-    <button @click="exportSelected"><FileSpreadsheet/>导出所选 CSV</button>
-    <button class="icon" aria-label="取消选择" @click="selected.clear()"><X/></button>
+    <button :disabled="!selected.size" @click="exportSelected"><FileSpreadsheet/>导出所选 CSV</button>
   </div>
-  <div class="table-wrap">
-    <table ref="table" aria-label="库存明细">
-      <thead><tr>
-        <th class="check"><input type="checkbox" aria-label="全选" :checked="allSelected" :indeterminate="selected.size>0&&!allSelected" @change="toggleAll"></th>
-        <th v-for="(label,key) in headings" :key="key" :class="'col-'+key" :aria-sort="sortKey===key?(descending?'descending':'ascending'):'none'">
-          <button class="sort" @click="sortBy(key)">{{key==='quantity'&&filtered?'匹配数量':label}}
-            <ArrowUpDown v-if="sortKey!==key"/><ArrowDown v-else-if="descending"/><ArrowUp v-else/>
-          </button>
-        </th>
-        <th v-if="!preview" class="col-tools">操作</th>
-      </tr></thead>
+  <div class="table-wrap" ref="table">
+    <table v-for="list in lists" :key="list.mode" :aria-label="list.label">
+      <caption>
+        <component :is="list.icon" :class="'mode-'+list.mode"/>{{list.label}} <span>{{list.items.length}}</span>
+      </caption>
       <tbody @keydown.esc.prevent="emit('search')">
-        <tr v-for="({item,positions,key,total,unknown,approximate},index) in sorted" :key="key"
+        <tr v-for="({item,positions,key,total,unknown,approximate},index) in list.items" :key="key"
           :class="{highlight:preview&&current?.key===key}" :aria-current="preview&&current?.key===key?'true':undefined"
-          @click="activeKey=key" @focusin="activeKey=key" @keydown.down.prevent="focusRow(index+1)" @keydown.up.prevent="focusRow(index-1)">
-          <td class="check"><input v-model="selected" type="checkbox" aria-label="选择物品" :value="key"></td>
+          @click="activeKey=key" @focusin="activeKey=key" @keydown.down.prevent="focusRow(list.start+index+1)" @keydown.up.prevent="focusRow(list.start+index-1)">
+          <td v-if="selecting" class="check"><input v-model="selected" type="checkbox" aria-label="选择物品" :value="key"></td>
           <td class="item">
             <button @click="!preview&&emit('pick','edit',positions)" @dblclick="preview&&emit('pick','edit',positions)"
               @keydown.enter.prevent="emit('pick','edit',positions)" :title="preview?'预览物品，双击编辑':'查看物品详情'">
               <img v-if="item.photo_id" class="item-icon" :src="'/api/photos/'+item.photo_id+'?thumb=1'" loading="lazy" alt="">
-              <PartIcon v-else :category="item.category"/>
-              <span>{{item.name}}<small class="inline-model" v-if="item.model&&item.model!==item.name">{{item.model}}</small></span>
+              <PartIcon v-else compact :category="item.category"/>
+              <span class="item-name">{{item.name}}</span>
+              <span v-if="item.model&&item.model!==item.name" class="inline-model">{{item.model}}</span>
             </button>
           </td>
-          <td class="model">{{item.model||'—'}}</td>
-          <td class="category">{{item.category||'—'}}</td>
+          <td class="category"><span v-if="item.category">{{item.category}}</span></td>
           <td class="place">
             <div v-if="item.location_id" class="places">
               <button v-for="s in positions" :key="s.location_id" :title="boxes.get(s.location_id)?.name||s.code"
                 @click="emit('browse',String(s.location_id))">
-                <b>{{s.code}}</b>
+                <MapPin/><b>{{s.code}}</b>
                 <span v-if="!preview&&positions.length>1">{{positionCount(s)}}</span>
               </button>
             </div>
@@ -141,18 +163,16 @@ defineExpose({focusFirst:()=>focusRow(0)})
       </tbody>
     </table>
   </div>
-  <footer>{{sorted.length}} {{split?'条记录':'种物品'}}
-    <span><kbd>/</kbd> 搜索 <kbd>↑</kbd><kbd>↓</kbd> 切换 <kbd>Enter</kbd> 编辑</span>
-  </footer>
+  <footer><span><kbd>/</kbd> 搜索 <kbd>↑</kbd><kbd>↓</kbd> 切换 <kbd>Enter</kbd> 编辑</span></footer>
   </div>
   <section v-if="preview&&current" class="inspector" aria-label="物品详情预览">
     <div class="preview-head">
-      <span>物品预览</span>
+      <span>物品详情</span>
       <button aria-label="编辑" :disabled="busy" @click="emit('pick','edit',current.positions)"><Pencil/>编辑</button>
     </div>
-    <PartPreview :item="current.item"/>
     <h2>{{current.item.name}}</h2>
     <p v-if="current.item.model" class="model">{{current.item.model}}</p>
+    <PartPreview :item="current.item"/>
     <div class="preview-actions">
       <button v-if="current.item.location_id" class="primary" :disabled="busy" @click="emit('pick','use',current.positions)">{{current.unknown===current.positions.length?'用完':'取用'}}</button>
       <button :disabled="busy" @click="emit('restock',current.item)">{{boxes.size?'补货':'先建盒'}}</button>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  Layers3, ListTree, Box, PanelRight, Folder, ChevronDown, CheckCircle2, ChevronRight, Download, MapPin,
+  Layers3, ListTree, Box, PanelRight, Folder, ListFilter, SlidersHorizontal, ListChecks, CheckCircle2, ChevronRight, Download, MapPin,
   Moon, Package, Pencil, Plus, QrCode, Search, Sparkles, Sun, X,
   Archive, Trash2, LoaderCircle, Smartphone, Power
 } from 'lucide-vue-next'
@@ -23,6 +23,31 @@ const rows = ref<Stock[]>([])
 const scope = ref<'stock'|'all'|'empty'>('stock')
 const inventory = ref<InstanceType<typeof InventoryList>>()
 const split = ref(false)
+const selecting = ref(false)
+const sortOptions = {name:'物品名称',model:'型号',category:'分类',code:'位置',quantity:'数量'}
+const sortKey = ref<keyof typeof sortOptions>('name')
+const descending = ref(false)
+const grouped = ref(true)
+const filterMenu = ref<HTMLDetailsElement>()
+const viewMenu = ref<HTMLDetailsElement>()
+function dismissMenus(e:Event) {
+  for (const menu of [filterMenu.value,viewMenu.value]) {
+    if (menu?.open && !menu.contains(e.target as Node)) menu.open=false
+  }
+}
+function closeMenu(menu?:HTMLDetailsElement) {
+  if (!menu) return
+  menu.open=false
+  menu.querySelector('summary')?.focus()
+}
+onMounted(()=>{
+  document.addEventListener('pointerdown',dismissMenus)
+  document.addEventListener('focusin',dismissMenus)
+})
+onUnmounted(()=>{
+  document.removeEventListener('pointerdown',dismissMenus)
+  document.removeEventListener('focusin',dismissMenus)
+})
 const wideScreen = window.matchMedia('(min-width: 960px)')
 const wide = ref(wideScreen.matches)
 const preview = ref(localStorage.getItem('preview')!=='hidden')
@@ -39,6 +64,7 @@ const choices = ref<Stock[]>([])
 const query = ref(''), category = ref('')
 const initial = new URLSearchParams(location.search).getAll('location')
 const filter = ref(initial.length ? (initial.length === 1 && initial[0] || 'invalid') : '')
+const filterCount = computed(()=>Number(!!category.value)+Number(!!filter.value || scope.value!=='stock'))
 const current = computed(() => locations.value.find(l => String(l.id) === filter.value))
 const title = computed(() => page.value === 'boxes' ? '收纳位置' : page.value === 'ai' ? 'AI 协作'
   : current.value ? boxTitle(current.value) : filter.value ? '位置不可用' : '全部物品')
@@ -79,7 +105,11 @@ const newPhoto = ref(''), editPhoto = ref(''), processing = ref(false)
 const singleOnly = computed(() => count.value !== '' || !!newPhoto.value)
 const box = ref<Location>({id:0,code:'',name:'',notes:'',parent_id:null})
 const continueAdding = ref(false)
-const categories = computed(() => [...new Set(rows.value.map(s => s.category).filter(Boolean))].sort())
+const categories = computed(() => {
+  const values = new Set(rows.value.map(s=>s.category).filter(Boolean))
+  if (category.value) values.add(category.value)
+  return [...values].sort()
+})
 const visible = computed(() => category.value ? rows.value.filter(s=>s.category===category.value) : rows.value)
 const itemCount = computed(() => new Set(visible.value.map(s=>s.id)).size)
 const byId = computed(() => new Map(locations.value.map(l => [l.id,l])))
@@ -212,7 +242,6 @@ async function search() {
     const result = await api('search?' + new URLSearchParams({q:query.value,location:filter.value,scope:filter.value?'stock':scope.value}))
     if (ticket !== sequence) return
     rows.value = result
-    if (!categories.value.includes(category.value)) category.value = ''
   } catch(e) {
     if (ticket === sequence) { rows.value = []; searchError.value = explain(e) }
   } finally {
@@ -245,9 +274,10 @@ watch(filter, value => {
   history.replaceState(null,'',url)
 })
 watch([query,filter,scope], () => {
-  category.value = ''
+  selecting.value = false
   search()
 })
+watch([category,split,page],()=>{selecting.value=false})
 watch([panel,entries], ([active,list],_,cleanup) => {
   candidates.value = []
   suggestionError.value = ''
@@ -462,7 +492,7 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
     <div class="group">收纳盒 <button class="icon" aria-label="创建收纳盒" title="创建收纳盒" @click="createBox()"><Plus/></button></div>
     <div class="boxes">
       <button v-for="l in locations" :key="l.id" :class="{active:page==='items'&&current===l}" @click="browse(String(l.id))">
-        <Folder/><b>{{l.code}}</b><span>{{l.name}}</span>
+        <Folder/><span v-if="l.name">{{l.name}}</span><b>{{l.code}}</b>
       </button>
       <small v-if="ready&&!locations.length">创建后可在这里快速切换</small>
     </div>
@@ -502,6 +532,10 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
             <p v-else-if="page==='boxes'">{{locations.length}} 个收纳盒 · 按实际摆放位置组织器件</p>
             <p v-else-if="page==='ai'">使用 JSON 任务包补充器件资料</p>
             <span v-else-if="!filter" class="item-total">{{itemCount}}</span>
+          </div>
+          <div v-if="page==='items'&&(!filter||current)&&(locations.length||scope!=='stock')" class="view-switch" aria-label="显示方式" role="group">
+            <button title="按物品汇总" aria-label="按物品汇总" :aria-pressed="!split" @click="split=false"><Layers3/><span>按物品</span></button>
+            <button title="按位置展开" aria-label="按位置展开" :aria-pressed="split" @click="split=true"><ListTree/><span>按位置</span></button>
           </div>
           <div v-if="page==='items'&&(!filter||current)&&(locations.length||scope!=='stock')" class="search">
             <Search/><input ref="searchInput" v-model="query" placeholder="搜索名称、型号、标签或位置" aria-label="搜索物品"
@@ -545,27 +579,36 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
         </div>
         <template v-else-if="page==='items'">
           <div class="toolbar">
-            <div class="view-switch" aria-label="显示方式" role="group">
-              <button title="按物品汇总" aria-label="按物品汇总" :aria-pressed="!split" @click="split=false"><Layers3/><span>按物品</span></button>
-              <button title="按位置展开" aria-label="按位置展开" :aria-pressed="split" @click="split=true"><ListTree/><span>按位置</span></button>
-            </div>
-            <div class="filters">
-              <label :class="{applied:category}">
-                <select v-model="category" aria-label="分类"><option value="">全部分类</option><option v-for="c in categories" :key="c">{{c}}</option></select><ChevronDown/>
-              </label>
-              <label v-if="!filter" :class="{applied:scope!=='stock'}">
-                <select v-model="scope" aria-label="库存状态">
+            <details ref="filterMenu" class="menu" @keydown.esc.prevent="closeMenu(filterMenu)">
+              <summary><ListFilter/>筛选 <b v-if="filterCount">{{filterCount}}</b></summary>
+              <div class="popover">
+                <label>分类<select v-model="category" aria-label="分类"><option value="">全部分类</option><option v-for="c in categories" :key="c">{{c}}</option></select></label>
+                <label v-if="!filter">库存状态<select v-model="scope" aria-label="库存状态">
                   <option value="stock">有库存</option><option value="all">全部状态</option><option value="empty">已用完</option>
-                </select><ChevronDown/>
-              </label>
-              <label v-if="filter||scope!=='empty'" :class="{applied:filter}">
-                <select v-model="filter" aria-label="位置"><option value="">全部位置</option><option v-for="l in locations" :key="l.id" :value="String(l.id)">{{boxTitle(l)}}</option></select><ChevronDown/>
-              </label>
+                </select></label>
+                <label v-if="filter||scope!=='empty'">位置<select v-model="filter" aria-label="位置"><option value="">全部位置</option><option v-for="l in locations" :key="l.id" :value="String(l.id)">{{boxTitle(l)}}</option></select></label>
+                <div class="menu-actions"><button @click="category='';filter='';scope='stock'">重置筛选</button><button class="primary" @click="closeMenu(filterMenu)">完成</button></div>
+              </div>
+            </details>
+            <div class="applied-filters">
+              <button v-if="category" @click="category=''">{{category}}<X/></button>
+              <button v-if="!filter&&scope!=='stock'" @click="scope='stock'">{{scope==='empty'?'已用完':'全部状态'}}<X/></button>
+              <button v-if="filter" @click="filter=''">{{current?.code}}<X/></button>
             </div>
+            <button class="select-mode" :aria-pressed="selecting" :disabled="!visible.length" @click="selecting=!selecting"><ListChecks/>{{selecting?'取消选择':'选择'}}</button>
+            <details ref="viewMenu" class="menu display-menu" @keydown.esc.prevent="closeMenu(viewMenu)">
+              <summary><SlidersHorizontal/>显示</summary>
+              <div class="popover">
+                <label>排序依据<select v-model="sortKey"><option v-for="(label,key) in sortOptions" :key="key" :value="key">{{label}}</option></select></label>
+                <label>排序方向<select v-model="descending"><option :value="false">升序</option><option :value="true">降序</option></select></label>
+                <label>分组<select v-model="grouped" aria-label="分组"><option :value="true">数量模式</option><option :value="false">不分组</option></select></label>
+              </div>
+            </details>
           </div>
           <div v-if="searchError" role="alert" class="error">{{searchError}} <button @click="search">重试</button></div>
           <div v-else :aria-busy="searching">
-            <InventoryList v-if="visible.length" ref="inventory" :preview="wide&&preview" :rows="visible" :boxes="byId" :split="split" :filtered="!!query.trim()" :busy="busy||searching"
+            <InventoryList v-if="visible.length" ref="inventory" :preview="wide&&preview" :rows="visible" :boxes="byId" :split="split"
+              :selecting="selecting" :grouped="grouped" :sort-key="sortKey" :descending="descending" :filtered="!!query.trim()" :busy="busy||searching"
               @pick="pick" @browse="browse" @restock="restock($event)" @search="focusSearch"/>
             <div v-else class="empty card">
               <LoaderCircle v-if="searching" class="spin"/>

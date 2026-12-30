@@ -45,7 +45,9 @@ Writes compare mode and quantity in the same statement or transaction that appli
 
 ## Inventory list
 
-The default list groups only the current search results by immutable item ID. A second view shows one row per matching position. Sorting by quantity compares known totals and the list labels uncounted positions separately. Switching views or changing the result set clears the selection. CSV export expands selected groups into individual positions, preserving each quantity mode.
+The default list aggregates only the current search results by immutable item ID. A second view shows one row per matching position. The category filter stays active even when a search returns no matches so that narrowing a query cannot silently broaden the category.
+
+Both views separate exact, estimated, partially counted, uncounted and depleted inventory by default. This keeps unknown amounts distinct from zero. Sorting operates within each section, or across all matches with grouping off. Quantity sorting compares known totals. The same ordered rows drive keyboard navigation and export. Checkboxes appear on entering selection mode. Switching views or changing the result set clears the selection. CSV export expands selected items into individual positions, preserving each quantity mode.
 
 At 960 CSS pixels and wider a single preview follows the highlighted result. The preview is derived from the current result set. It has no copy of stock and does not fetch other items' full-size photos. The browser remembers whether to show it. Narrow screens and users who hide the preview keep inline actions. Keyboard navigation follows the visible sort order. Export checkboxes are independent of the highlighted row.
 
