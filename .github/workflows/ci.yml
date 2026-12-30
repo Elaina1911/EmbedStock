@@ -37,7 +37,7 @@ jobs:
       - name: Include guide
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Copy-Item -LiteralPath 'README.md' -Destination dist/
+        run: Copy-Item -LiteralPath 'README.md','WINDOWS-NOTICES.txt' -Destination dist/
       - name: Browser smoke test
         if: runner.os == 'Linux'
         working-directory: frontend

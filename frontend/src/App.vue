@@ -9,6 +9,7 @@ import BoxLabel from './BoxLabel.vue'
 import PhotoPicker from './PhotoPicker.vue'
 import PhoneAccess from './PhoneAccess.vue'
 import InventoryList from './InventoryList.vue'
+import WindowControls from './WindowControls.vue'
 import {groupStock, snapshot, summary, positionCount, type Stock, type PositionAction} from './stock'
 
 type Location = {id:number; code:string; name:string; notes:string; parent_id:number|null}
@@ -18,6 +19,7 @@ const page = ref<'items'|'boxes'|'ai'>('items')
 const dark = ref(localStorage.getItem('theme') === 'dark')
 const searchInput = ref<HTMLInputElement|null>(null)
 const dialog = ref<HTMLDialogElement|null>(null)
+const host = (window as Window & {chrome?:{webview?:InstanceType<typeof WindowControls>['$props']['host']}}).chrome?.webview
 const locations = ref<Location[]>([])
 const rows = ref<Stock[]>([])
 const scope = ref<'stock'|'all'|'empty'>('stock')
@@ -477,7 +479,8 @@ onMounted(() => { run(load); window.addEventListener('keydown',keydown) })
 onUnmounted(() => window.removeEventListener('keydown',keydown))
 </script>
 <template>
-<div class="app" :class="{dark,exited}">
+<div class="app" :class="{dark,exited,desktop:!!host}">
+  <WindowControls v-if="host" :host="host" :dialog="panel?dialog:null"/>
   <aside v-if="!exited">
     <div class="brand">
       <svg viewBox="0 0 32 32" width="32" height="32" fill="currentColor" aria-hidden="true">

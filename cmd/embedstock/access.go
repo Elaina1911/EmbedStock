@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -102,12 +103,7 @@ func (a *phoneAccess) set(on bool) error {
 			return err
 		}
 		a.token = ""
-		// The server only knows a listener once its Serve call is running.
-		for _, l := range a.listeners {
-			l.Close()
-		}
-		a.server.Close()
-		a.server, a.listeners = nil, nil
+		a.stopLocked()
 		return nil
 	}
 	b := make([]byte, 16)
@@ -177,8 +173,33 @@ func (a *phoneAccess) status() accessStatus {
 	return s
 }
 
-func (a *phoneAccess) watch() {
-	for range time.Tick(5 * time.Second) {
+// Stop serving without revoking the saved pairing. Only set(false) revokes it.
+func (a *phoneAccess) close() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stopLocked()
+}
+
+func (a *phoneAccess) stopLocked() {
+	// The server only knows a listener once its Serve call is running.
+	if a.server != nil {
+		for _, listener := range a.listeners {
+			listener.Close()
+		}
+		a.server.Close()
+		a.server, a.listeners = nil, nil
+	}
+}
+
+func (a *phoneAccess) watch(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 		current := a.addresses()
 		a.mu.Lock()
 		a.sync(current)
