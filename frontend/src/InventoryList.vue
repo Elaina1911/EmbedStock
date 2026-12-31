@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
-import {ArrowRightLeft, FileSpreadsheet, MapPin, Pencil, CircleCheck, CircleDashed, CircleMinus, CircleDot, Boxes} from 'lucide-vue-next'
+import {ArrowRightLeft, ArrowUp, ArrowDown, ChevronUp, ChevronDown, ChevronRight, FileSpreadsheet, MapPin, Pencil, CircleCheck, CircleDashed, CircleMinus, CircleDot, Boxes, Plus, Minus} from 'lucide-vue-next'
 import PartPreview from './PartPreview.vue'
 import PartIcon from './PartIcon.vue'
 import {groupStock, positionCount, stockCount, type PositionAction, type Stock} from './stock'
 
+type SortColumn = 'name'|'model'|'category'|'code'|'quantity'
 const props = defineProps<{
   rows: Stock[]
   boxes: Map<number,{name:string}>
   preview: boolean
   split: boolean
-  sortKey:'name'|'model'|'category'|'code'|'quantity'
+  sortKey:SortColumn
+  columns:Record<SortColumn,string>
   descending:boolean
   grouped:boolean
   selecting:boolean
@@ -22,7 +24,10 @@ const emit = defineEmits<{
   restock: [item:Stock]
   browse: [id:string]
   search: []
+  sort: [column:SortColumn]
 }>()
+const hasModels = computed(()=>props.rows.some(s=>s.model && s.model!==s.name))
+const hasCategories = computed(()=>props.rows.some(s=>s.category))
 const sections = [
   {mode:'exact',label:'精确数量', icon:CircleCheck},
   {mode:'estimated',label:'估算数量', icon:CircleDot},
@@ -70,6 +75,9 @@ const current = computed(()=>{
   return rows.find(row=>row.key===activeKey.value) ?? rows.find(row=>row.item.id===id) ?? rows[0]
 })
 watch(current,row=>{ activeKey.value = row?.key || '' },{immediate:true})
+const currentIndex = computed(()=>sorted.value.indexOf(current.value))
+const inspector = ref<HTMLElement>()
+watch(activeKey,()=>inspector.value?.scrollTo(0,0))
 const selected = ref(new Set<string>())
 watch([groups,()=>props.selecting],()=>selected.value.clear())
 const allSelected = computed(()=>selected.value.size===groups.value.length)
@@ -95,6 +103,17 @@ function exportSelected() {
 }
 
 const table = ref<HTMLDivElement>()
+function step(delta:number) {
+  const index = currentIndex.value + delta
+  if (sorted.value[index]) {
+    activeKey.value = sorted.value[index].key
+    table.value?.querySelectorAll('tbody tr')[index]?.scrollIntoView({block:'nearest'})
+  }
+}
+watch([()=>props.sortKey,()=>props.descending,()=>props.grouped],()=>{
+  if (props.preview) step(0)
+  else table.value?.scrollTo(0,0)
+},{flush:'post'})
 watch(groups,(rows,previous)=>{
   if (table.value && (rows.length!==previous.length || rows.some((row,i)=>row.key!==previous[i].key))) {
     table.value.scrollTop=0
@@ -115,7 +134,19 @@ defineExpose({focusFirst:()=>focusRow(0)})
     已选 {{selected.size}} {{split?'条记录':'种物品'}}
     <button :disabled="!selected.size" @click="exportSelected"><FileSpreadsheet/>导出所选 CSV</button>
   </div>
-  <div class="table-wrap" ref="table">
+  <div class="table-wrap" ref="table" :class="{'with-model':hasModels,'with-category':hasCategories}">
+    <table class="column-head" aria-label="结果排序">
+      <thead><tr>
+        <th v-if="selecting" class="check"></th>
+        <th v-for="(title,column) in columns" :key="column" :class="column"
+          :aria-sort="sortKey===column?(descending?'descending':'ascending'):'none'">
+          <button @click="emit('sort',column)" :aria-label="'按'+title+'排序'">
+            {{title}}<component v-if="sortKey===column" :is="descending?ArrowDown:ArrowUp"/>
+          </button>
+        </th>
+        <th v-if="!preview" class="tools">操作</th>
+      </tr></thead>
+    </table>
     <table v-for="list in lists" :key="list.mode" :aria-label="list.label">
       <caption>
         <component :is="list.icon" :class="'mode-'+list.mode"/>{{list.label}} <span>{{list.items.length}}</span>
@@ -129,13 +160,13 @@ defineExpose({focusFirst:()=>focusRow(0)})
             <button @click="!preview&&emit('pick','edit',positions)" @dblclick="preview&&emit('pick','edit',positions)"
               @keydown.enter.prevent="emit('pick','edit',positions)" :title="preview?'预览物品，双击编辑':'查看物品详情'">
               <img v-if="item.photo_id" class="item-icon" :src="'/api/photos/'+item.photo_id+'?thumb=1'" loading="lazy" alt="">
-              <PartIcon v-else compact :category="item.category"/>
-              <span class="item-name">{{item.name}}</span>
-              <span v-if="item.model&&item.model!==item.name" class="inline-model">{{item.model}}</span>
+              <PartIcon v-else :category="item.category"/>
+              <span class="item-name" :title="item.name"><span class="name-label">{{item.name}}</span><span v-if="item.model&&item.model!==item.name" class="inline-model">{{item.model}}</span></span>
             </button>
           </td>
-          <td class="category"><span v-if="item.category">{{item.category}}</span></td>
-          <td class="place">
+          <td v-if="hasModels" class="model" @dblclick="emit('pick','edit',positions)"><span :title="item.model">{{item.model!==item.name?item.model:''}}</span></td>
+          <td v-if="hasCategories" class="category"><span v-if="item.category">{{item.category}}</span></td>
+          <td class="place code">
             <div v-if="item.location_id" class="places">
               <button v-for="s in positions" :key="s.location_id" :title="boxes.get(s.location_id)?.name||s.code"
                 @click="emit('browse',String(s.location_id))">
@@ -163,19 +194,25 @@ defineExpose({focusFirst:()=>focusRow(0)})
       </tbody>
     </table>
   </div>
-  <footer><span><kbd>/</kbd> 搜索 <kbd>↑</kbd><kbd>↓</kbd> 切换 <kbd>Enter</kbd> 编辑</span></footer>
+  <footer><span>{{sorted.length}} {{split?'条记录':'种物品'}}</span><span><kbd>/</kbd> 搜索 <kbd>↑</kbd><kbd>↓</kbd> 切换 <kbd>Enter</kbd> 编辑</span></footer>
   </div>
-  <section v-if="preview&&current" class="inspector" aria-label="物品详情预览">
+  <section v-if="preview&&current" class="inspector" aria-label="物品详情预览" ref="inspector">
     <div class="preview-head">
       <span>物品详情</span>
-      <button aria-label="编辑" :disabled="busy" @click="emit('pick','edit',current.positions)"><Pencil/>编辑</button>
+      <div class="actions">
+        <button title="上一件" aria-label="上一件" :disabled="currentIndex<=0" @click="step(-1)"><ChevronUp/></button>
+        <button title="下一件" aria-label="下一件" :disabled="currentIndex>=sorted.length-1" @click="step(1)"><ChevronDown/></button>
+      </div>
     </div>
-    <h2>{{current.item.name}}</h2>
-    <p v-if="current.item.model" class="model">{{current.item.model}}</p>
     <PartPreview :item="current.item"/>
+    <div class="part-title">
+      <h2>{{current.item.name}}</h2>
+      <button class="icon" aria-label="编辑" title="编辑物品" :disabled="busy" @click="emit('pick','edit',current.positions)"><Pencil/></button>
+    </div>
+    <p v-if="current.item.model&&current.item.model!==current.item.name" class="model">{{current.item.model}}</p>
     <div class="preview-actions">
-      <button v-if="current.item.location_id" class="primary" :disabled="busy" @click="emit('pick','use',current.positions)">{{current.unknown===current.positions.length?'用完':'取用'}}</button>
-      <button :disabled="busy" @click="emit('restock',current.item)">{{boxes.size?'补货':'先建盒'}}</button>
+      <button v-if="current.item.location_id" class="primary" :disabled="busy" @click="emit('pick','use',current.positions)"><Minus/>{{current.unknown===current.positions.length?'用完':'取用'}}</button>
+      <button :disabled="busy" @click="emit('restock',current.item)"><Plus/>{{boxes.size?'补货':'先建盒'}}</button>
       <button v-if="current.item.location_id" :disabled="busy" @click="emit('pick','move',current.positions)"><ArrowRightLeft/>转移</button>
     </div>
     <div class="position-head">
@@ -185,7 +222,7 @@ defineExpose({focusFirst:()=>focusRow(0)})
     </div>
     <template v-if="current.item.location_id">
       <button v-for="s in current.positions" :key="s.location_id" class="position-link" @click="emit('browse',String(s.location_id))">
-        <MapPin/><b>{{s.code}}</b><span>{{boxes.get(s.location_id)?.name}}</span><strong>{{positionCount(s)}}</strong>
+        <b>{{s.code}}</b><span>{{boxes.get(s.location_id)?.name}}</span><strong>{{positionCount(s)}}</strong><ChevronRight/>
       </button>
     </template>
     <dl>

@@ -51,6 +51,8 @@ Both views separate exact, estimated, partially counted, uncounted and depleted 
 
 At 960 CSS pixels and wider a single preview follows the highlighted result. The preview is derived from the current result set. It has no copy of stock and does not fetch other items' full-size photos. The browser remembers whether to show it. Narrow screens and users who hide the preview keep inline actions. Keyboard navigation follows the visible sort order. Export checkboxes are independent of the highlighted row.
 
+Column headings and the Display menu share one sort state. The preview controls traverse the same ordered rows as the keyboard and keep the active item in view. Remaining list width determines whether the model fits in a separate column or moves under the name. With the preview visible, long row labels are limited to two lines and the preview retains the full value. The box browser searches the existing location list by name or code locally, independently of the item query. Opening a box reuses the same location filter as a label scan.
+
 Opening shared details never requires a location. When multiple positions match, the user chooses a source before taking or moving stock and selects a position inside the details panel before editing a quantity. Single-position actions keep the short path. A cover takes precedence over decorative category icons, which never modify inventory data.
 
 ## Phone photos and compatibility

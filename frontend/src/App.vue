@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  Layers3, ListTree, Box, PanelRight, Folder, ListFilter, SlidersHorizontal, ListChecks, CheckCircle2, ChevronRight, Download, MapPin,
+  Layers3, ListTree, PanelRight, ListFilter, SlidersHorizontal, ListChecks, CheckCircle2, ChevronRight, Download, MapPin,
   Moon, Package, Pencil, Plus, QrCode, Search, Sparkles, Sun, X,
   Archive, Trash2, LoaderCircle, Smartphone, Power
 } from 'lucide-vue-next'
 import BoxLabel from './BoxLabel.vue'
+import BoxFolder from './BoxFolder.vue'
 import PhotoPicker from './PhotoPicker.vue'
 import PhoneAccess from './PhoneAccess.vue'
 import InventoryList from './InventoryList.vue'
@@ -21,6 +22,12 @@ const searchInput = ref<HTMLInputElement|null>(null)
 const dialog = ref<HTMLDialogElement|null>(null)
 const host = (window as Window & {chrome?:{webview?:InstanceType<typeof WindowControls>['$props']['host']}}).chrome?.webview
 const locations = ref<Location[]>([])
+const boxQuery = ref('')
+const visibleBoxes = computed(()=>{
+  const term = boxQuery.value.trim().toLowerCase()
+  return term ? locations.value.filter(l=>boxTitle(l).toLowerCase().includes(term)) : locations.value
+})
+watch(page,()=>{ boxQuery.value='' })
 const rows = ref<Stock[]>([])
 const scope = ref<'stock'|'all'|'empty'>('stock')
 const inventory = ref<InstanceType<typeof InventoryList>>()
@@ -29,6 +36,10 @@ const selecting = ref(false)
 const sortOptions = {name:'物品名称',model:'型号',category:'分类',code:'位置',quantity:'数量'}
 const sortKey = ref<keyof typeof sortOptions>('name')
 const descending = ref(false)
+function sortBy(column:keyof typeof sortOptions) {
+  descending.value = column===sortKey.value && !descending.value
+  sortKey.value = column
+}
 const grouped = ref(true)
 const filterMenu = ref<HTMLDetailsElement>()
 const viewMenu = ref<HTMLDetailsElement>()
@@ -151,7 +162,7 @@ function toggleTheme() {
 }
 function focusSearch() {
   if (panel.value) return
-  page.value = 'items'
+  if (page.value!=='boxes') page.value = 'items'
   nextTick(() => searchInput.value?.focus())
 }
 function keydown(e:KeyboardEvent) {
@@ -306,6 +317,7 @@ function saveBox() {
     const body = {code:code.trim(),name:name.trim(),parent_id,notes}
     const result = id ? await api('locations/'+id,body,'PUT') : await api('locations',body)
     if (!id) target.value = result.id
+    boxQuery.value = ''
     close()
     notice.value = id ? '收纳盒已更新' : '已创建 ' + body.code
     await load()
@@ -483,8 +495,11 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
   <WindowControls v-if="host" :host="host" :dialog="panel?dialog:null"/>
   <aside v-if="!exited">
     <div class="brand">
-      <svg viewBox="0 0 32 32" width="32" height="32" fill="currentColor" aria-hidden="true">
-        <path d="M2 8 16 1l14 7-14 7z"/><path opacity=".72" d="m2 12 14 7 14-7v5l-14 7L2 17z"/><path d="m2 21 14 7 14-7v4l-14 7L2 25z"/>
+      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+        <path fill="#8686f1" d="M16 1 30 8.5 16 16 2 8.5z"/>
+        <path fill="#6262d8" d="M2 10.5l13 7v14l-13-7z"/>
+        <path fill="#4848ae" d="M17 17.5l13-7v14l-13 7z"/>
+        <path stroke="white" stroke-width="2" stroke-linecap="round" d="m6 17 5 2.7M6 22l5 2.7"/>
       </svg>EmbedStock
     </div>
     <nav>
@@ -494,8 +509,8 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
     </nav>
     <div class="group">收纳盒 <button class="icon" aria-label="创建收纳盒" title="创建收纳盒" @click="createBox()"><Plus/></button></div>
     <div class="boxes">
-      <button v-for="l in locations" :key="l.id" :class="{active:page==='items'&&current===l}" @click="browse(String(l.id))">
-        <Folder/><span v-if="l.name">{{l.name}}</span><b>{{l.code}}</b>
+      <button v-for="l in locations" :key="l.id" :title="boxTitle(l)" :class="{active:page==='items'&&current===l}" @click="browse(String(l.id))">
+        <BoxFolder/><span v-if="l.name">{{l.name}}</span><b>{{l.code}}</b>
       </button>
       <small v-if="ready&&!locations.length">创建后可在这里快速切换</small>
     </div>
@@ -524,21 +539,17 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
       <div v-if="!ready" class="empty">
         <LoaderCircle v-if="busy" class="spin"/><button v-else @click="run(load)">重新连接</button>
       </div>
-      <section v-else :key="page" class="page" :class="{catalog:page==='items'}">
+      <section v-else :key="page" class="page" :class="{catalog:page!=='ai'}">
         <div class="heading">
           <div class="page-title">
-            <h1>{{title}}</h1>
-            <p v-if="page==='items' && current">
-              <span v-for="parent in ancestors(current)" :key="parent.id">{{boxTitle(parent)}} / </span>{{current.code}}
-              <span v-if="current.notes"> · {{current.notes}}</span>
+            <h1 :title="title">{{title}}</h1>
+            <p v-if="page==='items' && current && (current.parent_id || current.notes)">
+              <span v-if="current.parent_id">{{ancestors(current).map(boxTitle).join(' / ')}}</span>
+              <span v-if="current.notes">{{current.parent_id?' · ':''}}{{current.notes}}</span>
             </p>
-            <p v-else-if="page==='boxes'">{{locations.length}} 个收纳盒 · 按实际摆放位置组织器件</p>
+            <span v-else-if="page==='boxes'" class="item-total">{{visibleBoxes.length}}</span>
             <p v-else-if="page==='ai'">使用 JSON 任务包补充器件资料</p>
-            <span v-else-if="!filter" class="item-total">{{itemCount}}</span>
-          </div>
-          <div v-if="page==='items'&&(!filter||current)&&(locations.length||scope!=='stock')" class="view-switch" aria-label="显示方式" role="group">
-            <button title="按物品汇总" aria-label="按物品汇总" :aria-pressed="!split" @click="split=false"><Layers3/><span>按物品</span></button>
-            <button title="按位置展开" aria-label="按位置展开" :aria-pressed="split" @click="split=true"><ListTree/><span>按位置</span></button>
+            <span v-else-if="!filter && locations.length" class="item-total">{{itemCount}}</span>
           </div>
           <div v-if="page==='items'&&(!filter||current)&&(locations.length||scope!=='stock')" class="search">
             <Search/><input ref="searchInput" v-model="query" placeholder="搜索名称、型号、标签或位置" aria-label="搜索物品"
@@ -547,32 +558,55 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
             <button v-if="query" class="icon" aria-label="清空搜索" @click="query='';focusSearch()"><X/></button>
           </div>
           <div class="actions" v-if="page==='items' && locations.length && (!filter||current)">
-            <button v-if="wide" class="icon preview-toggle" :aria-pressed="preview" :title="preview?'收起预览':'显示预览'" aria-label="物品预览" @click="togglePreview"><PanelRight/></button>
             <button v-if="current" class="icon" title="二维码标签" aria-label="二维码标签" @click="box=current;openAccess('qr')"><QrCode/></button>
             <button class="primary" @click="add"><Plus/>添加物品</button>
           </div>
-          <button v-if="page==='boxes'" class="primary" @click="createBox()"><Plus/>创建收纳盒</button>
+          <template v-if="page==='boxes'">
+            <div v-if="locations.length" class="search">
+              <Search/><input ref="searchInput" v-model="boxQuery" placeholder="搜索收纳盒名称或编号" aria-label="搜索收纳盒" @keydown.esc="boxQuery=''">
+              <kbd v-if="!boxQuery">Ctrl K</kbd>
+              <button v-else class="icon" aria-label="清空搜索" @click="boxQuery='';focusSearch()"><X/></button>
+            </div>
+            <button class="primary" @click="createBox()"><Plus/>创建收纳盒</button>
+          </template>
         </div>
         <div v-if="page==='items'&&filter&&!current" class="empty card">
           <MapPin/><h2>找不到这个收纳盒</h2><p>请检查标签是否有效，或确认当前打开的是原库存数据库。</p>
           <button @click="browse()">查看全部物品</button>
         </div>
         <div v-else-if="!locations.length && (page==='boxes'||(page==='items'&&scope==='stock'))" class="welcome">
-          <svg viewBox="0 0 220 156" class="cabinet" aria-hidden="true">
+          <svg viewBox="0 0 300 190" class="cabinet" aria-hidden="true">
             <defs>
-              <linearGradient id="drawer" x2=".15" y2="1"><stop stop-color="#f7f9fd"/><stop offset="1" stop-color="#d9dfe8"/></linearGradient>
-              <linearGradient id="casing" x2=".9" y2=".7"><stop stop-color="#a6afbe"/><stop offset="1" stop-color="#747f92"/></linearGradient>
+              <linearGradient id="drawer" x2=".15" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#dce1ed"/></linearGradient>
+              <linearGradient id="casing" x2=".9" y2=".7"><stop stop-color="#b1b9ce"/><stop offset="1" stop-color="#78829b"/></linearGradient>
+              <linearGradient id="front" x2=".2" y2="1"><stop stop-color="#8e91ff"/><stop offset="1" stop-color="#5656cc"/></linearGradient>
             </defs>
-            <path d="m30 37 54-25 106 12-54 26z" fill="#e5e9f1"/>
-            <path d="m136 50 54-26v85l-54 26z" fill="url(#casing)"/>
-            <g transform="matrix(1 .12 0 1 30 37)">
-              <rect width="106" height="85" rx="3" fill="#96a1b3"/>
-              <g v-for="n in 6" :key="n" :transform="'translate('+(4+(n-1)%2*50)+' '+(4+Math.floor((n-1)/2)*26)+')'">
-                <rect width="48" height="24" rx="2" :fill="n===1?'#526ddb':'url(#drawer)'"/>
-                <rect x="11" y="5" width="26" height="10" rx="1" fill="white"/>
-                <text x="24" y="13" text-anchor="middle" fill="#474e5e" font-family="monospace" font-size="9">A0{{n}}</text>
-                <path d="M14 19h20" stroke="#657388" stroke-width="2"/>
+            <path d="M78 41 142 9q3-1.5 7-.8l119 21-63 34Z" fill="url(#drawer)" stroke="#d8deeb"/>
+            <path d="M204 63 268 29v99l-64 34Z" fill="url(#casing)"/>
+            <path d="M218 73 254 54m-36 26 36-19m-36 26 36-19" stroke="#738099" stroke-width="2" opacity=".55"/>
+            <g transform="matrix(1 .175 0 1 78 41)">
+              <rect width="127" height="99" rx="3" fill="#b6bfd1"/>
+              <rect x="4" y="4" width="119" height="91" rx="2" fill="#777f92"/>
+              <g v-for="n in 6" :key="n" :transform="'translate('+(5+(n-1)%2*60)+' '+(5+Math.floor((n-1)/2)*30)+')'">
+                <rect width="57" height="28" rx="2" fill="url(#drawer)"/>
+                <path d="M14 6h29v12H14z" fill="white"/>
+                <text x="28.5" y="15" text-anchor="middle" fill="#535a71" font-family="monospace" font-size="10">A0{{n}}</text>
+                <path d="M17 22h23" stroke="#9da5b9" stroke-linecap="round" stroke-width="2"/>
               </g>
+              <path d="M5 35h57v29H5z" fill="#444d71"/>
+              <path d="M5 35-42 67h57l47-32v27L15 94h-57V67" fill="#42459d"/>
+              <path d="M5 35-42 67h57l47-32z" fill="#313787"/>
+              <path d="M5 36v14l-25 17h-22z" fill="#757adf"/>
+              <g transform="matrix(1 0 -.86 .58 0 41)">
+                <rect width="44" height="36" rx="3" fill="#268b7f"/>
+                <path d="M5 3v30M39 3v30" stroke="#ffdf92" stroke-dasharray="3 3" stroke-width="4"/>
+                <path d="M12 9v20m20-20v20" stroke="#e5eef3" stroke-width="4" stroke-dasharray="2 2"/>
+                <rect x="13" y="7" width="18" height="20" rx="1" fill="#202d3f"/>
+              </g>
+              <rect x="-42" y="67" width="57" height="28" rx="2" fill="url(#front)"/>
+              <rect x="-29" y="72" width="31" height="13" rx="1.5" fill="white"/>
+              <text x="-13.5" y="82" text-anchor="middle" fill="#4a4a9a" font-family="monospace" font-size="10">A03</text>
+              <path d="M-25 89h23" stroke="#cfcdff" stroke-width="2" stroke-linecap="round"/>
             </g>
           </svg>
           <h2>从一个收纳盒开始</h2>
@@ -582,6 +616,10 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
         </div>
         <template v-else-if="page==='items'">
           <div class="toolbar">
+            <div v-if="(!filter||current)&&(locations.length||scope!=='stock')" class="view-switch" aria-label="显示方式" role="group">
+              <button title="按物品汇总" aria-label="按物品汇总" :aria-pressed="!split" @click="split=false"><Layers3/><span>按物品</span></button>
+              <button title="按位置展开" aria-label="按位置展开" :aria-pressed="split" @click="split=true"><ListTree/><span>按位置</span></button>
+            </div>
             <details ref="filterMenu" class="menu" @keydown.esc.prevent="closeMenu(filterMenu)">
               <summary><ListFilter/>筛选 <b v-if="filterCount">{{filterCount}}</b></summary>
               <div class="popover">
@@ -607,12 +645,13 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
                 <label>分组<select v-model="grouped" aria-label="分组"><option :value="true">数量模式</option><option :value="false">不分组</option></select></label>
               </div>
             </details>
+            <button v-if="wide" class="icon preview-toggle" :aria-pressed="preview" :title="preview?'收起预览':'显示预览'" aria-label="物品预览" @click="togglePreview"><PanelRight/></button>
           </div>
           <div v-if="searchError" role="alert" class="error">{{searchError}} <button @click="search">重试</button></div>
           <div v-else :aria-busy="searching">
             <InventoryList v-if="visible.length" ref="inventory" :preview="wide&&preview" :rows="visible" :boxes="byId" :split="split"
-              :selecting="selecting" :grouped="grouped" :sort-key="sortKey" :descending="descending" :filtered="!!query.trim()" :busy="busy||searching"
-              @pick="pick" @browse="browse" @restock="restock($event)" @search="focusSearch"/>
+              :selecting="selecting" :grouped="grouped" :columns="sortOptions" :sort-key="sortKey" :descending="descending" :filtered="!!query.trim()" :busy="busy||searching"
+              @pick="pick" @browse="browse" @restock="restock($event)" @search="focusSearch" @sort="sortBy"/>
             <div v-else class="empty card">
               <LoaderCircle v-if="searching" class="spin"/>
               <template v-else-if="query||category">
@@ -630,16 +669,25 @@ onUnmounted(() => window.removeEventListener('keydown',keydown))
             </div>
           </div>
         </template>
-        <div v-else-if="page==='boxes'" class="box-grid">
-          <article class="card" v-for="l in locations" :key="l.id">
-            <div class="actions"><span class="item-icon"><Box/></span>
-              <button class="icon" aria-label="二维码标签" title="二维码标签" @click="box=l;openAccess('qr')"><QrCode/></button>
-              <button class="icon" aria-label="编辑收纳盒" title="编辑收纳盒" @click="box={...l};panel='boxEdit'"><Pencil/></button>
+        <div v-else-if="page==='boxes'" class="box-list">
+          <div v-for="l in visibleBoxes" :key="l.id" class="box-row">
+            <button class="open-box" @click="browse(String(l.id))" :title="'查看物品 · '+boxTitle(l)">
+              <BoxFolder/>
+              <span class="box-title"><b>{{l.name||'未命名收纳盒'}}</b>
+                <small v-if="l.parent_id">{{ancestors(l).map(boxTitle).join(' / ')}}</small>
+              </span>
+              <span class="box-code">{{l.code}}</span>
+              <span class="box-notes">{{l.notes}}</span>
+              <ChevronRight/>
+            </button>
+            <div class="actions">
+              <button class="icon" aria-label="二维码标签" :title="'二维码标签 · '+l.code" @click="box=l;openAccess('qr')"><QrCode/></button>
+              <button class="icon" aria-label="编辑收纳盒" :title="'编辑收纳盒 · '+l.code" @click="box={...l};panel='boxEdit'"><Pencil/></button>
             </div>
-            <small v-if="l.parent_id">{{ancestors(l).map(p=>p.code).join(' / ')}}</small>
-            <h2>{{l.code}}</h2><p>{{l.name||'未命名收纳盒'}}</p><small>{{l.notes}}</small>
-            <button @click="browse(String(l.id))">查看物品 <ChevronRight/></button>
-          </article>
+          </div>
+          <div v-if="!visibleBoxes.length" class="empty">
+            <Search/><h2>没有匹配的收纳盒</h2><button @click="boxQuery='';focusSearch()">清空搜索</button>
+          </div>
         </div>
         <div v-else class="ai">
           <article class="card"><h2>1. 导出 AI 任务包</h2><p>包含物品名称、型号、备注等资料。发送给 AI 前，请先检查内容。</p>
