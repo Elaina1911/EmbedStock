@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import {computed} from 'vue'
-import {Activity, CircuitBoard, Cpu, Package, Plug, Radio, Scan, Zap} from 'lucide-vue-next'
+import {Package} from 'lucide-vue-next'
 
 // Decorative category marks only. Never infer or store part data from the name.
-const props = defineProps<{category:string; compact?:boolean}>()
-const symbols = {radio:Radio,board:CircuitBoard,passive:Activity,pin:Plug,power:Zap,sensor:Scan,ic:Cpu,'':Package}
+const props = defineProps<{category:string}>()
 const kind = computed(() => {
   const label = props.category
   if (/无线|蓝牙|射频|Wi-?Fi/i.test(label)) return 'radio'
@@ -19,8 +18,7 @@ const kind = computed(() => {
 </script>
 <template>
   <span class="item-icon" aria-hidden="true">
-    <component v-if="compact" :is="symbols[kind]"/>
-    <Package v-else-if="!kind"/>
+    <Package v-if="!kind"/>
     <svg v-else viewBox="0 0 32 32" fill="none" class="part" stroke-linejoin="round">
       <g v-if="kind==='radio'||kind==='board'">
         <rect x="6" y="3" width="20" height="26" rx="2.5" fill="#185650"/>

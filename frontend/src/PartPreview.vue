@@ -38,10 +38,11 @@ const kind = computed(()=>{
           <path d="M12 15v9m3-9v9m5-9v9m4-9v9" stroke="#99a2ab" stroke-width="1.5"/>
         </g>
       </defs>
-      <g v-if="kind==='board'" transform="matrix(.94 .45 -.82 .59 140 92)">
+      <g v-if="kind==='board'" transform="matrix(.83 .41 -.74 .54 140 89)">
         <rect x="-89" y="-53" width="184" height="112" fill="#0d2d28" rx="7"/>
         <rect x="-92" y="-58" width="184" height="112" rx="7" fill="url(#board-surface)" stroke="#779990"/>
         <path d="M-68 -26h15l23 23h46l26-26h31M-50 43V22l30-30h36l28 28h34M-42 44V26l25-25h32l28 28h34M-35 -42v12l25 25m20 48v-60l23-23h17" stroke="#7fa999" stroke-width="1.3" fill="none" opacity=".6"/>
+        <path d="M-70 37h10l21-21v-45l-11-11h-20M-65 32h6l16-16v-44l-8-8h-12M-20-10v-26h38l9 9h17M-16-15v-17h32l9 9h19M50 35h-29l-10-10v-35" fill="none" stroke="#8ec1b6" opacity=".65"/>
         <g v-for="edge in [-51,47]" :key="edge" :transform="'translate(0 '+edge+')'">
           <g v-for="n in 18" :key="n" :transform="'translate('+(n*10-95)+' 0)'">
             <circle r="3.45" fill="#edc876"/><circle r="1.85" fill="#102624"/>
@@ -56,6 +57,10 @@ const kind = computed(()=>{
         <path d="M-99 -19v27" stroke="#333c43" stroke-width="3"/>
         <path d="M58 31V-32h7v44h7v-44h7v44h7V-32" stroke="#d3b166" fill="none" stroke-width="3"/>
         <use href="#processor" transform="translate(-12 -5) scale(.63)"/>
+        <g v-for="n in 4" :key="n" :transform="'translate('+(n*9-41)+' 31)'">
+          <rect x="-2.5" width="5" height="10" rx=".8" fill="#c4c3ba"/>
+          <rect x="-2.5" y="2" width="5" height="6" fill="#463b31"/>
+        </g>
         <rect x="32" y="16" width="11" height="17" rx="4" fill="url(#metal)"/>
       </g>
       <use v-else href="#processor" transform="matrix(1.13 .62 -1.08 .71 141 94)"/>
@@ -64,11 +69,11 @@ const kind = computed(()=>{
   </div>
 </template>
 <style scoped>
-.part-preview { height:clamp(160px,23vh,240px); display:grid; place-items:center; overflow:hidden; position:relative; border-radius:8px; background:var(--bg); margin-top:16px }
-.part-preview.illustration { height:clamp(120px,17vh,175px); background:linear-gradient(var(--surface),var(--bg)) }
+.part-preview { height:clamp(160px,23vh,240px); display:grid; place-items:center; overflow:hidden; position:relative; border-radius:10px; background:var(--bg); border:1px solid var(--line) }
+.part-preview.illustration { height:clamp(139px,21vh,205px); background:radial-gradient(circle,color-mix(in srgb,var(--muted) 19%,transparent) .7px,transparent 1px) center / 14px 14px,var(--bg) }
 img,.drawing { width:100%; height:100%; object-fit:contain; position:absolute; inset:0 }
-.drawing,.item-icon { filter:drop-shadow(0 9px 6px #192b3b24) }
+.drawing,.item-icon { filter:drop-shadow(0 12px 8px #192b3b30) }
 .part-preview .item-icon { background:none; border:0; width:90px; height:90px }
 .part-preview :deep(.item-icon svg) { width:90px; height:90px }
-small { position:absolute; bottom:6px; right:9px; font-size:11px }
+small { position:absolute; bottom:6px; right:9px; font-size:11px; background:var(--bg) }
 </style>
